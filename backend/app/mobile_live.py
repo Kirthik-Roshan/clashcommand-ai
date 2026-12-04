@@ -44,6 +44,10 @@ class LiveCoach:
             mirror.live_budget = Budget(self.budget)
         metrics = LiveMetrics(self, mirror.live_budget, fixed)
         try:
+            view = mirror.view(touch=False)
+            if view["screen"] == "BATTLE_ACTIVE" and mirror.live_budget_epoch == view["battle_epoch"]:
+                if metrics.budget.limit and metrics.budget.used + self.frame_tokens + self.turn_tokens > metrics.budget.limit:
+                    raise ResourceDenied("Battle token budget exhausted.")
             with self.resources.admit("live", self.model, critical=True):
                 await self._run(mirror, plan, emit, audio, metrics)
         except ResourceDenied as exc:
@@ -106,6 +110,8 @@ class LiveCoach:
                 if now - last_report >= 1:
                     await emit(metrics.snapshot("cloud"))
                     last_report = now
+                if pending is not None and now - pending >= 16:
+                    raise TimeoutError("Live turn expired.")
                 if view["screen"] != "BATTLE_ACTIVE":
                     if in_battle:
                         await emit({"type": "status", "phase": "WAITING_FOR_BATTLE", "message": "Waiting for the battle HUD."})
@@ -124,15 +130,15 @@ class LiveCoach:
                         mirror.live_budget_epoch = epoch
                     in_battle = True
                     await emit({"type": "status", "phase": "BATTLE_ACTIVE", "message": "Battle detected."})
-                if pending is not None and now - pending >= 16:
-                    raise TimeoutError("Live turn expired.")
                 if frame:
                     metrics.observe(frame, now)
                 if frame and sampler.ready(frame, now):
-                    prompt = pending is None and now - last_prompt >= 4
+                    prompt = pending is None and now - last_prompt >= 4 and sampler.changed(frame)
+                    jpeg = await asyncio.to_thread(frame.jpeg, 75, 768)
+                    if monotonic() - frame.at > 3 or mirror.view(touch=False)["screen"] != "BATTLE_ACTIVE":
+                        continue
                     entry = self.resources.live_tokens(self.model, self.frame_tokens + (self.turn_tokens if prompt else 0), metrics.budget)
                     reservations.append(entry)
-                    jpeg = await asyncio.to_thread(frame.jpeg, 75, 768)
                     async with asyncio.timeout(2):
                         await session.send_realtime_input(video=types.Blob(data=jpeg, mime_type="image/jpeg"))
                     sampler.sent(frame, now)

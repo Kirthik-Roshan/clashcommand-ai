@@ -10,7 +10,17 @@ export type MobileView = {
 };
 export type Inventory = { troops: Record<string, number>; spells: Record<string, number> };
 type Caption = { id: number; text: string; latency: number | null };
+export type SamplingMode = 'adaptive' | 'fixed';
+
+type Usage = { actual: Record<string, number>; estimated: number; estimated_visual: number;
+  requests: number; turns: number; latency_ms: number | null; cost: number | null };
+export type ResourceTelemetry = { type: 'resources'; mode: SamplingMode; operating: 'cloud' | 'local-only';
+  reason: string | null; fps: number; captured: number; transmitted: number; skipped: number;
+  baseline: number; adaptive: number; reduction: number | null; budget: number | null; used: number;
+  limiter: string; rate_events: number; usage: Usage; rest: Record<string, Usage> };
+
 type CoachMessage =
+  | ResourceTelemetry
   | { type: 'status'; phase: string; message: string }
   | { type: 'error'; message: string }
   | { type: 'caption'; text: string; latency_ms: number | null }
@@ -155,6 +165,8 @@ export function useAndroid() {
 export function useLiveCoach(session: MobileView | undefined) {
   const [status, setStatus] = useState<'idle' | 'connecting' | 'active'>('idle');
   const [phase, setPhase] = useState('');
+  const [resources, setResources] = useState<ResourceTelemetry>();
+  const [samplingMode, setSamplingMode] = useState<SamplingMode>('adaptive');
   const [captions, setCaptions] = useState<Caption[]>([]);
   const [error, setError] = useState('');
   const context = useRef<AudioContext | undefined>(undefined);
@@ -185,7 +197,7 @@ export function useLiveCoach(session: MobileView | undefined) {
     setPhase('');
   }, [clearAudio]);
 
-  useEffect(() => stop, [sessionId, stop]);
+  useEffect(() => { setResources(undefined); return stop; }, [sessionId, stop]);
   useEffect(() => { if (disconnected) stop(); }, [disconnected, stop]);
 
   function play(frame: ArrayBuffer) {
@@ -208,7 +220,7 @@ export function useLiveCoach(session: MobileView | undefined) {
 
   function start(runId?: string) {
     if (!sessionId || ws.current) return;
-    setError(''); setCaptions([]); setPhase(''); setStatus('connecting');
+    setResources(undefined); setError(''); setCaptions([]); setPhase(''); setStatus('connecting');
     turn.current = ++serial.current;
     if ('AudioContext' in window) {
       context.current = new AudioContext();
@@ -218,6 +230,7 @@ export function useLiveCoach(session: MobileView | undefined) {
     const url = new URL(path, location.href);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     if (runId) url.searchParams.set('run_id', runId);
+    url.searchParams.set('mode', samplingMode);
     const socket = new WebSocket(url);
     socket.binaryType = 'arraybuffer';
     ws.current = socket;
@@ -225,11 +238,12 @@ export function useLiveCoach(session: MobileView | undefined) {
       if (ws.current !== socket) return;
       if (event.data instanceof ArrayBuffer) { play(event.data); return; }
       const message = JSON.parse(event.data) as CoachMessage;
+      if (message.type === 'resources') setResources(message);
       if (message.type === 'error') setError(message.message);
       if (message.type === 'interrupted') clearAudio();
       if (message.type === 'status') {
         setPhase(message.phase);
-        if (message.phase === 'BATTLE_ACTIVE') setStatus('active');
+        if (message.phase === 'BATTLE_ACTIVE' || message.phase === 'WAITING_FOR_BATTLE') setStatus('active');
       }
       if (message.type === 'turn_complete') turn.current = ++serial.current;
       if (message.type === 'caption') {
@@ -256,5 +270,5 @@ export function useLiveCoach(session: MobileView | undefined) {
     };
   }
 
-  return { status, phase, captions, error, start, stop, mute: (value: boolean) => { muted.current = value; if (value) clearAudio(); } };
+  return { status, phase, captions, error, start, stop, resources, samplingMode, setSamplingMode, mute: (value: boolean) => { muted.current = value; if (value) clearAudio(); } };
 }

@@ -98,7 +98,12 @@ test('Android preview, confirmed automatic capture, callouts and disconnect shar
   });
   await page.route('**/api/v1/runs/test-scout/dashboard*', (route) => route.fulfill({ json: mockResult }));
   await page.routeWebSocket('**/api/v1/mobile/sessions/android-test/coach*', (socket) => {
+    expect(new URL(socket.url()).searchParams.get('mode')).toBe('fixed');
     socket.send(JSON.stringify({ type: 'status', phase: 'BATTLE_ACTIVE', message: 'Connected' }));
+    socket.send(JSON.stringify({ type: 'resources', mode: 'fixed', operating: 'cloud', reason: null, fps: 1,
+      captured: 20, transmitted: 10, skipped: 10, baseline: 10, adaptive: 4, reduction: 60, budget: 2000,
+      used: 400, limiter: 'ready', rate_events: 0, rest: {}, usage: { actual: { input: 300, output: 100 },
+        estimated: 0, estimated_visual: 0, requests: 1, turns: 1, latency_ms: 56, cost: null } }));
     socket.send(JSON.stringify({ type: 'caption', text: 'The right flank is opening.', latency_ms: 12 }));
   });
   await page.goto('/');
@@ -110,7 +115,11 @@ test('Android preview, confirmed automatic capture, callouts and disconnect shar
   await page.getByRole('button', { name: 'Confirm & analyze' }).click();
   await expect(page.getByRole('img', { name: 'Selected enemy base screenshot' })).toHaveCount(1);
   await expect(page.getByRole('button', { name: 'Recommended entry' })).toBeVisible();
+  await page.getByLabel('Cloud sampling', { exact: true }).selectOption('fixed');
   await page.getByRole('button', { name: 'Start live coaching' }).click();
+  await expect(page.getByRole('heading', { name: 'AI Resource Monitor' })).toBeVisible();
+  await expect(page.getByText('60% frame reduction', { exact: false })).toBeVisible();
+  await expect(page.getByRole('progressbar', { name: 'Battle budget utilization' })).toHaveAttribute('value', '400');
   await expect(page.getByRole('log').getByText('The right flank is opening.')).toBeVisible();
   await page.getByRole('button', { name: 'Disconnect' }).click();
   await expect(page.getByRole('img', { name: 'Live Android video' })).toHaveCount(0);

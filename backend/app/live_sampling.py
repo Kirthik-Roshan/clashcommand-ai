@@ -42,6 +42,9 @@ class FrameSampler:
             return True
         return elapsed >= 1 / self.target_fps and (self.fixed or change > self.settings.duplicate)
 
+    def changed(self, frame: Frame) -> bool:
+        return self.last is None or cv2.absdiff(self.last.signature, frame.signature).mean() > self.settings.duplicate
+
     def sent(self, frame: Frame, now: float) -> None:
         self.last = frame
         self.sent_at = now

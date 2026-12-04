@@ -1,3 +1,4 @@
+import { ResourceMonitor } from './ResourceMonitor';
 import { useId, useRef, useState } from 'react';
 import { ArrowDownRight, ArrowUpRight, ChevronDown, Crosshair, FileUp, Frame, Headphones, Radio, ScanLine, ShieldCheck, Smartphone, Swords, Unplug, Volume2, VolumeX, WandSparkles } from 'lucide-react';
 import { type PointObservation, type Plan, type Snapshot, getError, title } from './api';
@@ -12,6 +13,7 @@ const stateLabels: Record<string, string> = {
   HOME_VILLAGE: 'Home village', WAR_MAP: 'War map', SCOUTING: 'Scouting',
   WAITING_FOR_STABLE_FRAME: 'Waiting for stable frame', WAITING_FOR_FULL_BASE: 'Confirm full base',
   BASE_CAPTURED: 'Base captured', ANALYZING: 'Scout agents analyzing', STRATEGY_READY: 'Strategy ready',
+  WAITING_FOR_BATTLE: 'Waiting for battle HUD', LOCAL_ONLY: 'Local-only',
   BATTLE_ACTIVE: 'Battle active', BATTLE_COMPLETE: 'Battle complete',
 };
 
@@ -201,6 +203,7 @@ export function WarRoom({
         <li key={line.id}><WandSparkles size={15}/><span>{line.text}</span>{line.latency !== null && <small title="Elapsed from frame capture to first caption">{line.latency} ms</small>}</li>)}</ol>
         : <Empty>{live.status === 'active' ? 'Listening for a change on the battlefield.' : 'Start coaching when your attack begins.'}</Empty>}
     </Panel>
+    <ResourceMonitor data={live.resources} mode={live.samplingMode} setMode={live.setSamplingMode} running={live.status !== 'idle'}/>
   </div>;
 }
 

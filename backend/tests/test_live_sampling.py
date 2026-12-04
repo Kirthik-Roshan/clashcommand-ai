@@ -30,7 +30,7 @@ class SamplingTests(TestCase):
     def test_same_deterministic_footage(self):
         samplers = [FrameSampler(SamplingSettings(), fixed) for fixed in (True, False)]
         counts = [0, 0]
-        active_hits = [False, False]
+        active_hits = [set(), set()]
         for tick in range(600):
             at = tick / 20
             busy = 10 <= at < 12 or 21 <= at < 23
@@ -40,8 +40,8 @@ class SamplingTests(TestCase):
                     sampler.sent(shot, at)
                     counts[index] += 1
                     if busy:
-                        active_hits[index] = True
+                        active_hits[index].add(1 if at < 12 else 2)
         print(f"Synthetic 600-frame replay: fixed={counts[0]}, adaptive={counts[1]}")
         self.assertEqual(counts[0], 30)
         self.assertLess(counts[1], 15)
-        self.assertEqual(active_hits, [True, True])
+        self.assertEqual(active_hits, [{1, 2}, {1, 2}])

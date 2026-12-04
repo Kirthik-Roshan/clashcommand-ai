@@ -184,6 +184,29 @@ class MobileRouteTests(TestCase):
 
 
 class LiveAdapterTests(IsolatedAsyncioTestCase):
+    async def test_unknown_screen_does_not_send_cloud_frames(self):
+        from backend.app.mobile_capture import AndroidMirror
+
+        coach = LiveCoach("key", "model")
+        mirror = MirrorSession(AndroidMirror(CaptureSettings()), "test-serial")
+        mirror.frames.publish(artificial_frame())
+        sent = []
+
+        class Session:
+            async def send_realtime_input(self, **data):
+                sent.append(data)
+
+            async def receive(self):
+                await asyncio.sleep(10)
+                yield None
+
+        async def emit(message):
+            if message["type"] == "resources":
+                mirror.stop.set()
+
+        await asyncio.wait_for(coach._exchange(Session(), mirror, emit, None), timeout=2)
+        self.assertEqual(sent, [])
+
     async def test_cloud_denial_keeps_usb_running(self):
         from backend.app.mobile_capture import AndroidMirror
 

@@ -151,6 +151,14 @@ main { max-width:1540px; margin:auto; padding:24px var(--gutter) 40px; }
 .map-pin[aria-pressed='true'] { outline:2px solid #fff8ec; outline-offset:3px; z-index:1; }
 .defense-pin { width:13px; height:13px; background:#1c5269; border:1px solid #c5e8ff; pointer-events:auto; }
 .scout-orders { min-width:0; }
+.resource-monitor { grid-column:1 / -1; min-width:0; }
+.resource-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:12px; }
+.resource-toolbar label { display:flex; gap:8px; align-items:center; }
+.resource-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(132px,1fr)); gap:10px 16px; }
+.resource-metrics dt { font-size:.75rem; opacity:.77; }
+.resource-metrics dd { margin:4px 0 0; font-weight:650; font-variant-numeric:tabular-nums; }
+.resource-budget progress { display:block; width:100%; margin-top:6px; accent-color:#e4aa4e; }
+.resource-comparison { font-variant-numeric:tabular-nums; }
 .orders-inventory { border:1px solid #d5b883; padding:7px 9px; border-radius:7px; background:#f6e6c8; }
 .orders-inventory summary { display:flex; align-items:center; gap:6px; font-size:12px; font-weight:720; }
 .orders-inventory summary small { margin-inline-start:auto; font-size:11px; font-weight:500; }
