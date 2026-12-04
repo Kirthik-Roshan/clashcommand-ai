@@ -12,6 +12,7 @@ from google.genai import types
 from .ai_resources import Budget, ResourceDenied, ResourceManager, provider_quota
 from .contracts.runs import AttackPlan
 from .mobile_capture import MirrorSession
+from .live_metrics import LiveMetrics
 from .live_sampling import FrameSampler, SamplingSettings
 
 COACH_INSTRUCTIONS = (
@@ -25,7 +26,7 @@ COACH_INSTRUCTIONS = (
 
 class LiveCoach:
     def __init__(self, api_key: str, model: str, sampling: SamplingSettings = SamplingSettings(),
-                 resources: ResourceManager | None = None, budget=0, frame_tokens=256, turn_tokens=256):
+                 resources: ResourceManager | None = None, budget=0, frame_tokens=256, turn_tokens=256, cumulative=False):
         self.key = api_key
         self.model = model
         self.sampling = sampling
@@ -33,23 +34,27 @@ class LiveCoach:
         self.budget = budget
         self.frame_tokens = frame_tokens
         self.turn_tokens = turn_tokens
+        self.cumulative = cumulative
 
     async def run(
         self, mirror: MirrorSession, plan: AttackPlan | None,
-        emit: Callable[[dict], Awaitable[None]], audio: Callable[[bytes], Awaitable[None]],
+        emit: Callable[[dict], Awaitable[None]], audio: Callable[[bytes], Awaitable[None]], fixed=False,
     ) -> None:
         if mirror.live_budget is None:
             mirror.live_budget = Budget(self.budget)
+        metrics = LiveMetrics(self, mirror.live_budget, fixed)
         try:
             with self.resources.admit("live", self.model, critical=True):
-                await self._run(mirror, plan, emit, audio)
+                await self._run(mirror, plan, emit, audio, metrics)
         except ResourceDenied as exc:
+            await emit(metrics.snapshot("local-only", str(exc)))
             await emit({"type": "status", "phase": "LOCAL_ONLY", "message": str(exc)})
         except Exception as exc:
             self.resources.provider_failure("live", self.model, provider_quota(exc))
+            await emit(metrics.snapshot("local-only", "Gemini Live unavailable."))
             await emit({"type": "status", "phase": "LOCAL_ONLY", "message": "Gemini Live is unavailable. USB mirroring continues."})
 
-    async def _run(self, mirror, plan, emit, audio):
+    async def _run(self, mirror, plan, emit, audio, metrics):
         context = COACH_INSTRUCTIONS
         if plan is not None:
             context += "\nThe player's saved scouting plan is advisory and may no longer match the battle: "
@@ -64,6 +69,7 @@ class LiveCoach:
             for attempt in range(3):
                 try:
                     with self.resources.admit("live-connect", self.model, critical=True):
+                        metrics.ledger.requests += 1
                         async with asyncio.timeout(3):
                             session = await stack.enter_async_context(session_client.live.connect(model=self.model, config=config))
                     break
@@ -71,18 +77,25 @@ class LiveCoach:
                     if attempt == 2:
                         raise
                     await asyncio.sleep(.25 * (2 ** attempt) * uniform(.75, 1.25))
-            await emit({"type": "status", "phase": "BATTLE_ACTIVE", "message": "Gemini Live connected."})
-            await self._exchange(session, mirror, emit, audio)
+            await emit({"type": "status", "phase": "WAITING_FOR_BATTLE", "message": "Gemini Live connected. Waiting for the battle HUD."})
+            await self._exchange(session, mirror, emit, audio, metrics)
+            await emit(metrics.snapshot("local-only"))
 
-    async def _exchange(self, session, mirror: MirrorSession, emit, audio) -> None:
-        budget = mirror.live_budget if mirror.live_budget is not None else Budget(self.budget)
+    async def _exchange(self, session, mirror: MirrorSession, emit, audio, metrics=None) -> None:
+        metrics = metrics or LiveMetrics(self, mirror.live_budget if mirror.live_budget is not None else Budget(self.budget))
+        ledger = metrics.ledger
+        reservations = []
+        in_turn = []
+        receipt = None
         pending: float | None = None
-        sampler = FrameSampler(self.sampling)
+        sampler = FrameSampler(self.sampling, fixed=metrics.mode == "fixed")
+        last_report = -10.0
+        in_battle = False
         last_prompt = -10.0
         limit = monotonic() + 210
 
         async def send_frames():
-            nonlocal pending, last_prompt
+            nonlocal pending, last_prompt, last_report, in_turn, receipt, in_battle
             while not mirror.stop.is_set() and not mirror.done.is_set() and monotonic() < limit:
                 view = mirror.view(touch=False)
                 if view["screen"] == "BATTLE_COMPLETE":
@@ -90,22 +103,51 @@ class LiveCoach:
                     return
                 frame = mirror.frames.frame()
                 now = monotonic()
+                if now - last_report >= 1:
+                    await emit(metrics.snapshot("cloud"))
+                    last_report = now
                 if view["screen"] != "BATTLE_ACTIVE":
+                    if in_battle:
+                        await emit({"type": "status", "phase": "WAITING_FOR_BATTLE", "message": "Waiting for the battle HUD."})
+                    in_battle = False
                     sampler.pause()
+                    metrics.fixed.pause()
+                    metrics.adaptive.pause()
+                    metrics.last_sequence = 0
                     await asyncio.sleep(.05)
                     continue
+                if not in_battle:
+                    epoch = view["battle_epoch"]
+                    if mirror.live_budget_epoch != epoch:
+                        if mirror.live_budget_epoch:
+                            metrics.budget = mirror.live_budget = Budget(self.budget)
+                        mirror.live_budget_epoch = epoch
+                    in_battle = True
+                    await emit({"type": "status", "phase": "BATTLE_ACTIVE", "message": "Battle detected."})
                 if pending is not None and now - pending >= 16:
                     raise TimeoutError("Live turn expired.")
+                if frame:
+                    metrics.observe(frame, now)
                 if frame and sampler.ready(frame, now):
                     prompt = pending is None and now - last_prompt >= 4
-                    self.resources.live_tokens(self.model, self.frame_tokens + (self.turn_tokens if prompt else 0), budget)
+                    entry = self.resources.live_tokens(self.model, self.frame_tokens + (self.turn_tokens if prompt else 0), metrics.budget)
+                    reservations.append(entry)
                     jpeg = await asyncio.to_thread(frame.jpeg, 75, 768)
-                    await session.send_realtime_input(video=types.Blob(data=jpeg, mime_type="image/jpeg"))
+                    async with asyncio.timeout(2):
+                        await session.send_realtime_input(video=types.Blob(data=jpeg, mime_type="image/jpeg"))
                     sampler.sent(frame, now)
-                    if prompt:
+                    metrics.transmitted += 1
+                    metrics.sent_at.append(monotonic())
+                    ledger.estimated += self.frame_tokens
+                    ledger.estimated_visual += self.frame_tokens
+                    if prompt and monotonic() - frame.at <= 3:
                         pending = frame.at
+                        in_turn = reservations[:]
+                        reservations.clear()
+                        receipt = None
                         last_prompt = now
-                        await session.send_realtime_input(text="Give one short callout for the current battle frame if warranted.")
+                        async with asyncio.timeout(2):
+                            await session.send_realtime_input(text="Give one short callout for the current battle frame if warranted.")
                 await asyncio.sleep(.05)
             if mirror.stop.is_set():
                 await emit({"type": "status", "phase": "DISCONNECTED", "message": "Android video disconnected."})
@@ -113,10 +155,12 @@ class LiveCoach:
                 await emit({"type": "status", "phase": "BATTLE_COMPLETE", "message": "Coaching session ended."})
 
         async def receive_callouts():
-            nonlocal pending
+            nonlocal pending, receipt, in_turn
             started = False
             while True:
                 async for response in session.receive():
+                    if pending is not None and (meta := getattr(response, "usage_metadata", None)) is not None:
+                        receipt = meta
                     content = response.server_content
                     if content is None:
                         continue
@@ -128,9 +172,22 @@ class LiveCoach:
                     if transcription := content.output_transcription:
                         if transcription.text:
                             latency = round((monotonic() - pending) * 1000) if pending is not None and not started else None
+                            if latency is not None:
+                                ledger.latency_ms = latency
                             started = True
                             await emit({"type": "caption", "text": transcription.text, "latency_ms": latency})
                     if content.turn_complete:
+                        if pending is not None:
+                            ledger.turns += 1
+                            reported = ledger.receipt(receipt, cumulative=self.cumulative)
+                            self.resources.reconcile(in_turn, reported.get("total"), metrics.budget)
+                            visual = len(in_turn) * self.frame_tokens
+                            if "total" in reported:
+                                ledger.estimated -= visual
+                            if "video" in reported or "image" in reported:
+                                ledger.estimated_visual -= visual
+                            in_turn = []
+                            receipt = None
                         await emit({"type": "turn_complete"})
                         pending = None
                         started = False

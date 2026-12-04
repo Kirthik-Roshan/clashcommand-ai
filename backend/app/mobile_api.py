@@ -133,7 +133,7 @@ def capture(session_id: str, options: CaptureRequest, request: Request, tasks: B
 
 
 @router.websocket("/sessions/{session_id}/coach")
-async def coach(session_id: str, socket: WebSocket, run_id: str | None = None) -> None:
+async def coach(session_id: str, socket: WebSocket, run_id: str | None = None, mode: str = "adaptive") -> None:
     origin = socket.headers.get("origin")
     if origin and urlsplit(origin).netloc != socket.headers.get("host"):
         await socket.close(code=1008)
@@ -171,7 +171,8 @@ async def coach(session_id: str, socket: WebSocket, run_id: str | None = None) -
     session.coaching = True
     with session.frames.lock:
         session.frames.scout_confirmed = False
-    tasks = [asyncio.create_task(client_closed()), asyncio.create_task(service.run(session, plan, socket.send_json, socket.send_bytes))]
+    tasks = [asyncio.create_task(client_closed()), asyncio.create_task((service.run(session, plan, socket.send_json, socket.send_bytes, fixed=True) if mode == "fixed"
+                                                    else service.run(session, plan, socket.send_json, socket.send_bytes)))]
     try:
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:

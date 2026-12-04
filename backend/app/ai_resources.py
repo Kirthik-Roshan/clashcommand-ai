@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 from threading import Lock
 from time import monotonic
 
+from .ai_usage import UsageLedger
+
 
 class ResourceDenied(RuntimeError):
     pass
@@ -41,8 +43,10 @@ class Lane:
 
 
 class ResourceManager:
-    def __init__(self, models=None, rest_slots=2, live_slots=1, clock=monotonic):
+    def __init__(self, models=None, rest_slots=2, live_slots=1, clock=monotonic, pricing=None):
         self.models = models or {}
+        self.pricing = pricing or {}
+        self.rest_usage = defaultdict(UsageLedger)
         self.slots = {"rest": rest_slots, "live": live_slots, "live-connect": live_slots}
         self.clock = clock
         self.lock = Lock()
@@ -75,6 +79,8 @@ class ResourceManager:
         entry = Reservation(now, tokens, request)
         lane.window.append(entry)
         lane.daily += int(request)
+        if channel == "rest" and request:
+            self.rest_usage[model].requests += 1
         return entry
 
     @contextmanager
@@ -97,6 +103,33 @@ class ResourceManager:
     def live_tokens(self, model, tokens, budget):
         with self.lock:
             return self._reserve("live", model, tokens, False, budget)
+
+    def reconcile(self, entries, actual, budget=None):
+        if not entries or actual is None:
+            return
+        with self.lock:
+            difference = actual - sum(entry.tokens for entry in entries)
+            for entry in entries:
+                entry.tokens = 0
+            entries[-1].tokens = actual
+            if budget is not None:
+                budget.used += difference
+
+    def record_rest(self, model, meta, estimate, visual, latency):
+        with self.lock:
+            ledger = self.rest_usage[model]
+            ledger.turns += 1
+            ledger.latency_ms = latency
+            actual = ledger.receipt(meta)
+            if "total" not in actual:
+                ledger.estimated += estimate
+            if "image" not in actual and "video" not in actual:
+                ledger.estimated_visual += visual
+            return actual.get("total")
+
+    def rest_snapshot(self):
+        with self.lock:
+            return {model: ledger.snapshot(self.pricing.get(model, {})) for model, ledger in self.rest_usage.items()}
 
     def provider_failure(self, channel, model, quota=False):
         with self.lock:

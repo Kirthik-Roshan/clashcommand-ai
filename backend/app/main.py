@@ -64,7 +64,8 @@ def create_app(database_path: Path | None = None) -> FastAPI:
         key = setting("GEMINI_API_KEY") or setting("GOOGLE_API_KEY")
         model = setting("GEMINI_MODEL")
         resources = ResourceManager(json.loads(setting("GEMINI_MODEL_LIMITS", "{}")),
-                                    int(setting("GEMINI_REST_SLOTS", "2")), int(setting("GEMINI_LIVE_SLOTS", "1")))
+                                    int(setting("GEMINI_REST_SLOTS", "2")), int(setting("GEMINI_LIVE_SLOTS", "1")),
+                                    pricing=json.loads(setting("GEMINI_MODEL_PRICING", "{}")))
         application.state.scout = GeminiScout(key, model, resources) if key and model else None
         live_model = setting("GEMINI_LIVE_MODEL")
         sampling = SamplingSettings(*(float(setting(name, default)) for name, default in (
@@ -72,7 +73,7 @@ def create_app(database_path: Path | None = None) -> FastAPI:
         )))
         application.state.live_coach = LiveCoach(key, live_model, sampling, resources,
             int(setting("LIVE_BATTLE_TOKEN_BUDGET", "0")), int(setting("LIVE_FRAME_TOKEN_ESTIMATE", "256")),
-            int(setting("LIVE_TURN_TOKEN_RESERVE", "256"))) if key and live_model else None
+            int(setting("LIVE_TURN_TOKEN_RESERVE", "256")), setting("LIVE_USAGE_CUMULATIVE", "0") == "1") if key and live_model else None
         application.state.mobile = AndroidMirror(CaptureSettings(
             adb=setting("ADB_PATH", "adb"), server=setting("SCRCPY_SERVER"),
             server_version=setting("SCRCPY_VERSION"), tesseract=setting("TESSERACT_PATH", "tesseract"),

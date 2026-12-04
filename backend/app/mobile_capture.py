@@ -103,6 +103,8 @@ class FrameBuffer:
         self.latest: Frame | None = None
         self.stable_since = 0.0
         self.screen: Screen = UNKNOWN
+        self.battle_epoch = 0
+        self.new_battle = True
         self.screen_candidate: Screen = UNKNOWN
         self.matches = 0
         self.scout_confirmed = False
@@ -137,6 +139,11 @@ class FrameBuffer:
                     self.screen == "SCOUTING" and screen == UNKNOWN
                 ):
                     self.scout_confirmed = False
+                if screen in {"HOME_VILLAGE", "WAR_MAP", "SCOUTING", "BATTLE_COMPLETE"}:
+                    self.new_battle = True
+                elif screen == "BATTLE_ACTIVE" and self.new_battle:
+                    self.battle_epoch += 1
+                    self.new_battle = False
                 self.screen = screen
 
     def frame(self) -> Frame | None:
@@ -170,7 +177,7 @@ class FrameBuffer:
             else:
                 phase = screen
             return {
-                "phase": phase, "screen": screen, "stable": stable, "quality": quality,
+                "phase": phase, "screen": screen, "battle_epoch": self.battle_epoch, "stable": stable, "quality": quality,
                 "coverage": "confirmation_required" if candidate and not duplicate else "unknown",
                 "frame": frame.sequence if frame else None, "duplicate": duplicate,
                 "width": frame.image.shape[1] if frame else None, "height": frame.image.shape[0] if frame else None,
@@ -280,6 +287,7 @@ class MirrorSession:
         self.error: str | None = None
         self.coaching = False
         self.live_budget = None
+        self.live_budget_epoch = 0
         self.last_viewed = monotonic()
         self.ocr = shutil.which(mirror.settings.tesseract) is not None
         self.worker = Thread(target=self._run, daemon=True, name="scrcpy-video")

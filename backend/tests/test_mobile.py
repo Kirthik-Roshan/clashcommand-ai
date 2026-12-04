@@ -15,6 +15,8 @@ from fastapi.testclient import TestClient
 import numpy as np
 
 from backend.app.main import create_app
+from backend.app.ai_resources import Budget, ResourceDenied
+from backend.app.live_metrics import LiveMetrics
 from backend.app.mobile_live import LiveCoach
 from backend.app.mobile_capture import CaptureError, CaptureSettings, FrameBuffer, MirrorSession, classify_hud, h264_images
 
@@ -182,6 +184,22 @@ class MobileRouteTests(TestCase):
 
 
 class LiveAdapterTests(IsolatedAsyncioTestCase):
+    async def test_cloud_denial_keeps_usb_running(self):
+        from backend.app.mobile_capture import AndroidMirror
+
+        coach = LiveCoach("key", "model", budget=1)
+        mirror = MirrorSession(AndroidMirror(CaptureSettings()), "test-serial")
+        messages = []
+
+        async def emit(message):
+            messages.append(message)
+
+        with patch.object(coach, "_run", side_effect=ResourceDenied("Battle token budget exhausted.")):
+            await coach.run(mirror, None, emit, None)
+        self.assertEqual(messages[0]["operating"], "local-only")
+        self.assertEqual(messages[1]["phase"], "LOCAL_ONLY")
+        self.assertFalse(mirror.stop.is_set())
+
     async def test_samples_one_frame_and_relays_the_models_turn(self):
         from backend.app.mobile_capture import AndroidMirror
         mirror = MirrorSession(AndroidMirror(CaptureSettings()), "test-serial")
@@ -202,7 +220,9 @@ class LiveAdapterTests(IsolatedAsyncioTestCase):
                     content = SimpleNamespace(
                         interrupted=False, model_turn=turn, output_transcription=SimpleNamespace(text="Use the opening."), turn_complete=True,
                     )
-                    await responses.put(SimpleNamespace(server_content=content))
+                    usage = SimpleNamespace(prompt_token_count=80, response_token_count=20, total_token_count=100)
+                    await responses.put(SimpleNamespace(server_content=None, usage_metadata=usage))
+                    await responses.put(SimpleNamespace(server_content=content, usage_metadata=usage))
 
             async def receive(self):
                 yield await responses.get()
@@ -215,7 +235,13 @@ class LiveAdapterTests(IsolatedAsyncioTestCase):
         async def playback(data):
             audio.append(data)
 
-        await asyncio.wait_for(LiveCoach("test-key", "test-live")._exchange(Session(), mirror, emit, playback), timeout=3)
+        coach = LiveCoach("test-key", "test-live")
+        metrics = LiveMetrics(coach, Budget())
+        await asyncio.wait_for(coach._exchange(Session(), mirror, emit, playback, metrics), timeout=3)
+        self.assertEqual(metrics.ledger.turns, 1)
+        self.assertEqual(metrics.transmitted, 1)
+        self.assertEqual(metrics.ledger.actual["total"], 100)
+        self.assertEqual(metrics.budget.used, 100)
         self.assertEqual([list(message) for message in sent], [["video"], ["text"]])
         self.assertEqual(sent[0]["video"].mime_type, "image/jpeg")
         self.assertEqual(next(message for message in transcript if message["type"] == "caption")["text"], "Use the opening.")

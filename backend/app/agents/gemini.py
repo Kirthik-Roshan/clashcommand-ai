@@ -10,6 +10,7 @@ from google.genai import errors, types
 from httpx import RequestError, TimeoutException
 from pydantic import Field, ValidationError
 
+from ..ai_usage import estimate_rest
 from ..ai_resources import ResourceDenied, ResourceManager, provider_quota
 from ..contracts.game import BuildingObservation, Confidence, Contract, Identifier, PlayerProfile, Point, Version
 from ..contracts.runs import AttackPlan, BattleInventory, Callout, TacticalOrder, ValidationResult
@@ -95,9 +96,10 @@ class GeminiScout:
         http_options = types.HttpOptions(
             timeout=max(1, int(remaining * 1000)), retry_options=types.HttpRetryOptions(attempts=1),
         )
-        estimated = 4096 + sum((len(part) + 3) // 4 if isinstance(part, str) else 1024 for part in contents)
+        estimated, visual = estimate_rest(contents, schema.model_json_schema())
+        started = monotonic()
         try:
-            with self.resources.admit("rest", self._model, estimated, critical=schema is ScoutResponse), \
+            with self.resources.admit("rest", self._model, estimated + 4096, critical=schema is ScoutResponse) as reservation, \
                  genai.Client(api_key=self._api_key, http_options=http_options) as client:
                 response = client.models.generate_content(
                     model=self._model,
@@ -107,6 +109,9 @@ class GeminiScout:
                         max_output_tokens=4096, temperature=0,
                     ),
                 )
+                actual = self.resources.record_rest(self._model, getattr(response, "usage_metadata", None),
+                                                    estimated, visual, round((monotonic() - started) * 1000))
+                self.resources.reconcile([reservation], actual)
                 self.resources.success("rest", self._model)
                 return schema.model_validate_json(response.text or "")
         except ResourceDenied as exc:
