@@ -174,4 +174,17 @@ test('village analytics and simulation still operate without a training battle e
   await page.getByRole('button', { name: 'Start scenario' }).click();
   await page.getByRole('button', { name: 'Advance 5s' }).click();
   await expect(page.getByText('Hero ability activated. Recovered to 80% HP.')).toBeVisible();
+  await expect(page.getByText(/Reaction policy passed/)).toBeVisible();
+  await page.getByRole('combobox', { name: 'Scenario', exact: true }).selectOption('sustained-pressure');
+  await page.getByRole('button', { name: 'Reset scenario' }).click();
+  await page.getByRole('button', { name: 'Cast demo spell (1)' }).click();
+  await expect(page.getByText(/Critic passed/)).toBeVisible();
+  await expect(page.getByText('Active revision 1')).toBeVisible();
+  await page.getByRole('link', { name: 'Battle Intelligence' }).click();
+  await expect(page.getByRole('heading', { name: 'Battle history' })).toBeVisible();
+  await page.getByText(/Synthetic simulation ?/).first().click();
+  const review = page.locator('details[open]');
+  await review.getByRole('textbox', { name: 'Player feedback' }).fill('Hold the spell at the opening.');
+  await review.getByRole('button', { name: 'Save feedback' }).click();
+  await expect(review.getByRole('button', { name: 'Save feedback' })).toBeDisabled();
 });

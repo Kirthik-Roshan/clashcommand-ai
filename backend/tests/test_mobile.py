@@ -226,6 +226,31 @@ class MobileRouteTests(TestCase):
         self.assertEqual(self.client.get(self.root).json()["phase"], "DISCONNECTED")
         self.assertEqual(self.client.post(self.root + "/capture", json={"confirm_coverage": True}).status_code, 409)
 
+    def test_verified_live_hud_persists_usage_without_inventing_an_outcome(self):
+        class Coach:
+            async def run(self, mirror, plan, emit, audio):
+                for _ in range(2):
+                    mirror.frames.label("BATTLE_ACTIVE")
+                await emit({"type": "status", "phase": "BATTLE_ACTIVE"})
+                await emit({"type": "resources", "usage": {"actual": {"total": 50}, "estimated": 0, "latency_ms": 20}})
+                for _ in range(2):
+                    mirror.frames.label("BATTLE_COMPLETE")
+                await emit({"type": "status", "phase": "BATTLE_COMPLETE"})
+
+        self.app.state.live_coach = Coach()
+        with self.client.websocket_connect(self.root + "/coach") as live:
+            self.assertEqual(live.receive_json()["phase"], "BATTLE_ACTIVE")
+            self.assertEqual(live.receive_json()["type"], "recovery")
+            self.assertEqual(live.receive_json()["type"], "resources")
+            self.assertEqual(live.receive_json()["phase"], "BATTLE_COMPLETE")
+            self.assertEqual(live.receive_json()["type"], "recovery")
+            self.assertEqual(live.receive()["type"], "websocket.close")
+        memory = self.client.get("/api/v1/battle-memory/profile-01?source=live").json()["battles"][0]
+        self.assertIsNone(memory["outcome"])
+        self.assertEqual(memory["recovery"]["timeline"], [])
+        self.assertEqual(memory["latency_ms"], 20)
+        self.assertEqual(next(iter(memory["usage"].values()))["actual"]["total"], 50)
+
     def test_live_route_relays_captions_and_pcm_from_configured_service(self):
         class Coach:
             async def run(self, session, plan, emit, audio):

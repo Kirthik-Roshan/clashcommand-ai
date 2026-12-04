@@ -6,6 +6,7 @@ import '@fontsource-variable/bricolage-grotesque';
 import './styles.css';
 import { api, followRun, getError, reference, terminal, type Run, type RunKind, type Snapshot, type Village } from './api';
 import { AgentFlow, AgentRoster, Badge, Empty, ErrorNote, Panel, RunList, Timeline } from './ui';
+import { BattleMemory } from './BattleMemory';
 import { WarRoom, type ScoutSource } from './WarRoom';
 import { VillagePlanner } from './Village';
 import { SimulationLab, useSimulation } from './Simulation';
@@ -17,6 +18,7 @@ const nav = {
   village: { label: 'Village', description: 'Plan resource use and keep your heroes ready for war.', icon: Hammer },
   activity: { label: 'Operations Log', description: 'Review proposals, Critic decisions, and agent timings.', icon: Activity },
   monitor: { label: 'Replay', description: 'Review recorded footage and inspect significant frame changes.', icon: Film },
+  memory: { label: 'Battle Intelligence', description: 'Review battle evidence, recoveries, and feedback.', icon: Shield },
   simulation: { label: 'Simulation', description: 'Rehearse decisions in a synthetic battlefield.', icon: FlaskConical },
 };
 type Page = keyof typeof nav;
@@ -217,9 +219,11 @@ function App() {
         openLog={() => { if (battle) inspect(battle.run); else navigate('activity'); }}/>}
       {page === 'village' && <VillagePlanner fixture={fixture} plannedVillage={plannedVillage} snapshot={village}
         busy={Boolean(busyKind)} retry={retries === 'village' ? reloadProgress : undefined} run={submitVillage}/>}
-      {page === 'monitor' && <BattleMonitor/>}
+      {page === 'monitor' && <BattleMonitor profile={battle?.run.input.id ?? 'profile-01'}
+        runId={battle?.run.status === 'approved' ? battle.run.run_id : undefined}/>}
       {page === 'simulation' && <SimulationLab session={simulator}
         policyRunId={battle?.run.result?.kind === 'battle' && battle.run.result.contingency ? battle.run.run_id : undefined}/>}
+      {page === 'memory' && <BattleMemory key={battle?.run.input.id ?? 'profile-01'} profile={battle?.run.input.id ?? 'profile-01'}/>}
       {page === 'activity' && <>
         <Panel title="Agent workflow" icon={<Shield/>}>
           <AgentFlow/>

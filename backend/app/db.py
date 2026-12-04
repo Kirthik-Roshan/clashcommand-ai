@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
+from .battle_memory import BattleExperience, BattleSource, experience_patterns
 from .contracts.game import PlayerProfile, SnapshotRef, VillageState
 from .contracts.runs import (
     AgentEvent,
@@ -22,7 +23,13 @@ from .contracts.runs import (
     ValidationResult,
 )
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+BATTLE_MEMORY_SCHEMA = '''CREATE TABLE IF NOT EXISTS battle_memory (
+    id TEXT PRIMARY KEY, profile_id TEXT NOT NULL, source TEXT NOT NULL,
+    updated TEXT NOT NULL, payload TEXT NOT NULL, feedback TEXT
+)'''
+BATTLE_MEMORY_INDEX = '''CREATE INDEX IF NOT EXISTS battle_memory_profile
+    ON battle_memory (profile_id, source, updated DESC)'''
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS snapshots (
     kind TEXT NOT NULL CHECK (kind IN ('battle', 'village')),
@@ -80,9 +87,62 @@ class SqliteStore:
                 for statement in SCHEMA.strip().split(";"):
                     if statement.strip():
                         db.execute(statement)
+            if version < SCHEMA_VERSION:
+                db.execute(BATTLE_MEMORY_SCHEMA)
+                db.execute(BATTLE_MEMORY_INDEX)
                 db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             elif version != SCHEMA_VERSION:
                 raise RuntimeError(f"Unsupported database schema version {version}")
+
+    def save_battle_experience(self, record: BattleExperience) -> None:
+        with self._connection() as db:
+            db.execute('''INSERT INTO battle_memory (id, profile_id, source, updated, payload) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET updated=excluded.updated, payload=excluded.payload
+                WHERE battle_memory.profile_id=excluded.profile_id AND battle_memory.source=excluded.source
+                  AND excluded.updated >= battle_memory.updated
+                  AND json_extract(excluded.payload, '$.state_version') >= COALESCE(json_extract(battle_memory.payload, '$.state_version'), 0)''',
+                (record.id, record.profile_id, record.source, record.updated_at.isoformat(), record.model_dump_json()))
+
+    def simulation_experience(self, battle_id: str) -> BattleExperience:
+        with self._connection() as db:
+            row = db.execute("SELECT payload, feedback FROM battle_memory WHERE id=? AND source='simulation'",
+                             (battle_id,)).fetchone()
+        if row is None:
+            raise RecordNotFound(battle_id)
+        return self._memory_row(row)
+
+    def battle_experience(self, profile_id: str, battle_id: str) -> BattleExperience:
+        with self._connection() as db:
+            row = db.execute('SELECT payload, feedback FROM battle_memory WHERE profile_id=? AND id=?',
+                             (profile_id, battle_id)).fetchone()
+        if row is None:
+            raise RecordNotFound(battle_id)
+        return self._memory_row(row)
+
+    def battle_history(self, profile_id: str, source: BattleSource | None = None, limit: int = 20) -> list[BattleExperience]:
+        with self._connection() as db:
+            if source is None:
+                rows = db.execute('SELECT payload, feedback FROM battle_memory WHERE profile_id=? ORDER BY updated DESC LIMIT ?',
+                                  (profile_id, limit)).fetchall()
+            else:
+                rows = db.execute('''SELECT payload, feedback FROM battle_memory WHERE profile_id=? AND source=?
+                    ORDER BY updated DESC LIMIT ?''', (profile_id, source, limit)).fetchall()
+        return [self._memory_row(row) for row in rows]
+
+    @staticmethod
+    def _memory_row(row) -> BattleExperience:
+        return BattleExperience.model_validate_json(row[0]).model_copy(update={"feedback": row[1]})
+
+    def save_battle_feedback(self, profile_id: str, battle_id: str, note: str) -> BattleExperience:
+        with self._connection() as db:
+            changed = db.execute('UPDATE battle_memory SET feedback=? WHERE profile_id=? AND id=?',
+                                 (note, profile_id, battle_id)).rowcount
+            if not changed:
+                raise RecordNotFound(battle_id)
+        return self.battle_experience(profile_id, battle_id)
+
+    def planning_history(self, profile_id: str, source: BattleSource) -> list[dict]:
+        return experience_patterns(self.battle_history(profile_id, source, limit=40), minimum=1)
 
     def save_snapshot(self, snapshot: PlayerProfile | VillageState) -> None:
         kind = "battle" if isinstance(snapshot, PlayerProfile) else "village"

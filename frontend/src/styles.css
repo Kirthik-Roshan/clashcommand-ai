@@ -151,6 +151,7 @@ main { max-width:1540px; margin:auto; padding:24px var(--gutter) 40px; }
 .map-pin[aria-pressed='true'] { outline:2px solid #fff8ec; outline-offset:3px; z-index:1; }
 .defense-pin { width:13px; height:13px; background:#1c5269; border:1px solid #c5e8ff; pointer-events:auto; }
 .scout-orders { min-width:0; }
+.war-room > .recovery-monitor { grid-column:1 / -1; }
 .resource-monitor { grid-column:1 / -1; min-width:0; }
 .resource-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:12px; }
 .resource-toolbar label { display:flex; gap:8px; align-items:center; }

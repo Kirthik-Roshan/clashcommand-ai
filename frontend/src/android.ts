@@ -21,6 +21,7 @@ export type ResourceTelemetry = { type: 'resources'; mode: SamplingMode; operati
   limiter: string; rate_events: number; usage: Usage; rest: Record<string, Usage> };
 
 type CoachMessage =
+  | { type: 'recovery'; recovery: import('./BattleMemory').RecoveryView }
   | ResourceTelemetry
   | { type: 'status'; phase: string; message: string }
   | { type: 'error'; message: string }
@@ -177,6 +178,7 @@ export function useAndroid() {
 export function useLiveCoach(session: MobileView | undefined) {
   const [status, setStatus] = useState<'idle' | 'connecting' | 'active'>('idle');
   const [phase, setPhase] = useState('');
+  const [recovery, setRecovery] = useState<import('./BattleMemory').RecoveryView>();
   const [resources, setResources] = useState<ResourceTelemetry>();
   const [samplingMode, setSamplingMode] = useState<SamplingMode>('adaptive');
   const [captions, setCaptions] = useState<Caption[]>([]);
@@ -209,7 +211,7 @@ export function useLiveCoach(session: MobileView | undefined) {
     setPhase('');
   }, [clearAudio]);
 
-  useEffect(() => { setResources(undefined); return stop; }, [sessionId, stop]);
+  useEffect(() => { setResources(undefined); setRecovery(undefined); return stop; }, [sessionId, stop]);
   useEffect(() => { if (disconnected) stop(); }, [disconnected, stop]);
 
   function play(frame: ArrayBuffer) {
@@ -232,7 +234,7 @@ export function useLiveCoach(session: MobileView | undefined) {
 
   function start(runId?: string) {
     if (!sessionId || ws.current) return;
-    setResources(undefined); setError(''); setCaptions([]); setPhase(''); setStatus('connecting');
+    setResources(undefined); setRecovery(undefined); setError(''); setCaptions([]); setPhase(''); setStatus('connecting');
     turn.current = ++serial.current;
     if ('AudioContext' in window) {
       context.current = new AudioContext();
@@ -250,6 +252,7 @@ export function useLiveCoach(session: MobileView | undefined) {
       if (ws.current !== socket) return;
       if (event.data instanceof ArrayBuffer) { play(event.data); return; }
       const message = JSON.parse(event.data) as CoachMessage;
+      if (message.type === 'recovery') setRecovery(message.recovery);
       if (message.type === 'resources') setResources(message);
       if (message.type === 'error') setError(message.message);
       if (message.type === 'interrupted') clearAudio();
@@ -282,5 +285,5 @@ export function useLiveCoach(session: MobileView | undefined) {
     };
   }
 
-  return { status, phase, captions, error, start, stop, resources, samplingMode, setSamplingMode, mute: (value: boolean) => { muted.current = value; if (value) clearAudio(); } };
+  return { status, phase, captions, error, start, stop, resources, recovery, samplingMode, setSamplingMode, mute: (value: boolean) => { muted.current = value; if (value) clearAudio(); } };
 }

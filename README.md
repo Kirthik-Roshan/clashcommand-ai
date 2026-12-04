@@ -36,6 +36,12 @@ Shell environment variables override `.env`. `GOOGLE_API_KEY` remains a compatib
 
 The phone stays under your control. The server uses `control=false` and does not connect a control socket. Scout frames retain the full decoded dimensions and are never cropped to the OCR regions. Raw screenshots, captured video, live audio, and credentials stay out of Git and SQLite. Opted-in scouting and coaching send frames to Google. SQLite retains structured scouting observations, attack orders, and the reviewed run history. Scoped desktop recording review remains available under **Replay**.
 
+## Strategy recovery and battle memory
+
+Open **Simulation** and advance **Low-health hero** once to see a validated ability recommendation. Start **Sustained pressure** and cast the demo spell before the first advance to trigger a Critic-checked spell-free revision. The Recovery Monitor shows the evidence and the active plan. These are synthetic scenarios.
+
+**Battle Intelligence** keeps profile-scoped history and feedback in the local SQLite database. Simulation records include terminal outcomes when known. Replay can save a player-reviewed outcome without uploading the recording. Live coaching records the recognized start and end HUD and reported usage. Troop direction, traps, remaining spells, and victory remain unknown unless supported by evidence. Qualified history is summarized for the next Gemini Tactician request and synthetic training stays separate from live scouting history.
+
 ## Verify
 
 ```powershell

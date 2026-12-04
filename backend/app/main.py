@@ -1,6 +1,8 @@
 import asyncio
 import json
 import os
+from datetime import datetime, timezone
+from uuid import uuid4
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from functools import partial
@@ -13,17 +15,20 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import TypeAdapter
 
+from .battle_memory import BattleExperience, BattleFeedback, BattleSource, ReplayReview, experience_patterns
 from .ai_resources import ResourceManager
 from .agents.battle import run_battle
 from .agents.battle_fixture import BATTLE_FIXTURE_ID, BattleFixture, load_battle_fixture
 from .agents.gemini import GeminiScout
 from .agents.village import run_fixture_village
+from .game.attack import validate_attack
+from .game.recovery import checkpoints
 from .game.catalog import UpgradeCatalog, load_fixture_upgrade_catalog
 from .game.simulation import (
     SimulationFinished, SimulationStep, SimulationStore, SimulationView, SpellUnavailable, StaleSimulation, load_fixture_simulation,
 )
 from .contracts.game import PlayerProfile, VillageState
-from .contracts.runs import BattleInventory, BattleResult, BattleRunRequest, EventsPage, RunCreated, RunDashboard, RunView
+from .contracts.runs import AttackPlan, BattleInventory, BattleProposal, BattleResult, BattleRunRequest, EventsPage, RunCreated, RunDashboard, RunView
 from .demo_setup import DemoArmySettings, DemoVillageSettings
 from .db import RecordNotFound, SqliteStore, StaleSnapshot
 from .mobile_api import router as mobile_router
@@ -108,9 +113,10 @@ def create_app(database_path: Path | None = None) -> FastAPI:
         strategist = None
         if request.strategy == "advisory":
             inventory = request.inventory or BattleInventory()
-            strategist = partial(scout.advise, screenshot.content, screenshot.media_type, inventory)
+            strategist = partial(scout.advise, screenshot.content, screenshot.media_type, inventory,
+                                  history=store.planning_history(request.profile.id, "live"))
         elif request.strategy == "gemini":
-            strategist = scout.propose
+            strategist = partial(scout.propose, history=store.planning_history(request.profile.id, "simulation"))
         check_screenshot(screenshot)
         fixture: BattleFixture = application.state.battle_fixture
         version = fixture.catalog.version if inventory is None else "declared-inventory-v1"
@@ -120,6 +126,7 @@ def create_app(database_path: Path | None = None) -> FastAPI:
         return created
 
     app.state.queue_scout = queue_scout
+    app.state.battle_store = store
     built = (FRONTEND / "assets").is_dir()
     if built:
         app.mount("/assets", StaticFiles(directory=FRONTEND / "assets"), name="assets")
@@ -179,14 +186,33 @@ def create_app(database_path: Path | None = None) -> FastAPI:
         policy_run_id: str | None = None,
     ) -> SimulationView:
         policy = None
+        fixture = http_request.app.state.battle_fixture
+        profile = store.get_profile("profile-01", 1)
+        observations = fixture.observations
+        plan = AttackPlan(army={"demo-troop": 1}, spells={"demo-spell": 1}, hero_ids=["demo-hero"],
+                          entry=fixture.initial_plan.entry, callouts=[])
         if policy_run_id:
-            result = store.get_run(policy_run_id).result
+            run = store.get_run(policy_run_id)
+            result = run.result
             if not isinstance(result, BattleResult) or result.contingency is None:
                 raise HTTPException(status_code=422, detail={
                     "code": "POLICY_UNAVAILABLE", "message": "Choose an approved battle run with a demo hero policy.",
                 })
             policy = result.contingency
-        return http_request.app.state.simulations.create(scenario, policy)
+            profile = store.get_profile(run.input.id, run.input.version)
+            observations = result.observations
+            plan = result.plan
+
+        def critic(candidate):
+            proposal = BattleProposal(id=uuid4().hex, run_id=policy_run_id or "simulation-recovery", kind="battle",
+                                      attempt=1, input_version=profile.version, created_at=datetime.now(timezone.utc),
+                                      plan=candidate)
+            return validate_attack(proposal, profile, observations, fixture.catalog)
+
+        view = http_request.app.state.simulations.create(scenario, policy, plan, critic)
+        store.save_battle_experience(BattleExperience(id=view.state.id, profile_id=profile.id, source="simulation",
+                                                       observation_source="seeded simulator", synthetic=True, recovery=view.recovery))
+        return view
 
     @app.delete("/api/v1/simulations/{simulation_id}", status_code=204)
     def stop_simulation(simulation_id: str, http_request: Request) -> Response:
@@ -203,9 +229,21 @@ def create_app(database_path: Path | None = None) -> FastAPI:
     @app.post("/api/v1/simulations/{simulation_id}/step")
     def step_simulation(simulation_id: str, step: SimulationStep, http_request: Request) -> SimulationView:
         try:
-            return http_request.app.state.simulations.step(
+            view = http_request.app.state.simulations.step(
                 simulation_id, step.expected_version, step.auto_decide, step.inject_damage, step.cast_spell,
             )
+            previous = store.simulation_experience(simulation_id)
+            outcome = None
+            if view.finished:
+                defense = next(unit for unit in view.field if unit.role == "defense")
+                hero = next(unit for unit in view.field if unit.role == "hero")
+                outcome = "Defense defeated" if defense.hp == 0 else "Hero eliminated" if hero.hp == 0 else "Time expired"
+            store.save_battle_experience(previous.model_copy(update={
+                "recovery": view.recovery, "updated_at": datetime.now(timezone.utc), "outcome": outcome,
+                "latency_ms": view.decision_ms if view.decision_ms is not None else previous.latency_ms,
+                "state_version": view.state.version,
+            }))
+            return view
         except KeyError:
             raise RecordNotFound(simulation_id) from None
         except StaleSimulation as exc:
@@ -218,6 +256,35 @@ def create_app(database_path: Path | None = None) -> FastAPI:
             }) from None
         except SimulationFinished:
             raise HTTPException(status_code=409, detail={"code": "SIMULATION_FINISHED", "message": "Reset to start another session."}) from None
+
+    @app.get("/api/v1/battle-memory/{profile_id}")
+    def battle_memory(profile_id: str, source: BattleSource | None = None) -> dict:
+        store.get_profile(profile_id)
+        records = store.battle_history(profile_id, source)
+        # Keep synthetic training patterns separate from field experiences.
+        return {"battles": records, "patterns": {
+            kind: experience_patterns([record for record in records if record.source == kind])
+            for kind in ("live", "replay", "simulation")
+        }}
+
+    @app.post("/api/v1/battle-memory/{profile_id}/replays", status_code=201)
+    def save_replay_review(profile_id: str, review: ReplayReview) -> BattleExperience:
+        store.get_profile(profile_id)
+        plan = None
+        if review.run_id:
+            run = store.get_run(review.run_id)
+            if run.input.id != profile_id or run.status != "approved" or not isinstance(run.result, BattleResult):
+                raise HTTPException(status_code=422, detail="Choose an approved attack plan for this profile.")
+            plan = run.result.plan
+        record = BattleExperience(id=uuid4().hex, profile_id=profile_id, source="replay",
+                                  observation_source="player-reviewed replay", synthetic=review.synthetic,
+                                  recovery=checkpoints(plan), outcome=review.outcome)
+        store.save_battle_experience(record)
+        return record
+
+    @app.put("/api/v1/battle-memory/{profile_id}/{battle_id}/feedback")
+    def battle_feedback(profile_id: str, battle_id: str, feedback: BattleFeedback) -> BattleExperience:
+        return store.save_battle_feedback(profile_id, battle_id, feedback.note)
 
     @app.get("/api/v1/profiles/{snapshot_id}")
     def get_profile(snapshot_id: str, version: Annotated[int | None, Query(ge=1)] = None) -> PlayerProfile:

@@ -1,4 +1,6 @@
 import asyncio
+from datetime import datetime, timezone
+from uuid import uuid4
 from contextlib import suppress
 from time import monotonic
 from typing import Annotated, Callable
@@ -8,6 +10,8 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, WebSocke
 from fastapi.responses import Response, StreamingResponse
 from pydantic import Field, StringConstraints
 
+from .battle_memory import BattleExperience
+from .game.recovery import checkpoints, observe_hud
 from .contracts.game import Contract
 from .contracts.runs import BattleInventory, BattleResult, BattleRunRequest, RunView
 from .db import RecordNotFound
@@ -166,12 +170,55 @@ async def coach(session_id: str, socket: WebSocket, run_id: str | None = None, m
         await socket.close()
         return
     plan = None
+    profile_id = "profile-01"
     if run_id:
         get_run: Callable[[str], RunView] = socket.app.state.get_run
         with suppress(RecordNotFound):
-            result = get_run(run_id).result
+            run = get_run(run_id)
+            result = run.result
             if isinstance(result, BattleResult) and result.advisory:
                 plan = result.plan
+                profile_id = run.input.id
+
+    store = socket.app.state.battle_store
+    record = None
+    initial_recovery = checkpoints(plan)
+    announced = False
+    connection_id = uuid4().hex
+    memory_lock = asyncio.Lock()
+
+    async def report(payload):
+        await socket.send_json(payload)
+        async with memory_lock:
+            await update_memory(payload)
+
+    async def update_memory(payload):
+        nonlocal record, announced
+        if not announced and payload.get("phase") == "WAITING_FOR_BATTLE":
+            announced = True
+            await socket.send_json({"type": "recovery", "recovery": initial_recovery.model_dump(mode="json")})
+        view = session.view(touch=False)
+        screen = view["screen"]
+        if screen == "BATTLE_ACTIVE" and record is None:
+            battle_id = f"{session.id}-{view['battle_epoch']}"
+            try:
+                record = await asyncio.to_thread(store.battle_experience, profile_id, battle_id)
+            except RecordNotFound:
+                record = BattleExperience(id=battle_id, profile_id=profile_id, source="live",
+                                          observation_source="Android HUD recognition", recovery=initial_recovery)
+            observe_hud(record.recovery, screen)
+            await asyncio.to_thread(store.save_battle_experience, record)
+            await socket.send_json({"type": "recovery", "recovery": record.recovery.model_dump(mode="json")})
+        if record is None:
+            return
+        if observe_hud(record.recovery, screen):
+            await socket.send_json({"type": "recovery", "recovery": record.recovery.model_dump(mode="json")})
+        if payload.get("type") == "resources":
+            record.usage[connection_id] = payload["usage"]
+            record.latency_ms = payload["usage"].get("latency_ms")
+        record.updated_at = datetime.now(timezone.utc)
+        if payload.get("type") == "resources" or screen == "BATTLE_COMPLETE":
+            await asyncio.to_thread(store.save_battle_experience, record)
 
     async def client_closed():
         while True:
@@ -181,8 +228,8 @@ async def coach(session_id: str, socket: WebSocket, run_id: str | None = None, m
 
     session.coaching = True
     session.frames.set_manual_scout(False)
-    tasks = [asyncio.create_task(client_closed()), asyncio.create_task((service.run(session, plan, socket.send_json, socket.send_bytes, fixed=True) if mode == "fixed"
-                                                    else service.run(session, plan, socket.send_json, socket.send_bytes)))]
+    tasks = [asyncio.create_task(client_closed()), asyncio.create_task((service.run(session, plan, report, socket.send_bytes, fixed=True) if mode == "fixed"
+                                                    else service.run(session, plan, report, socket.send_bytes)))]
     try:
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
@@ -197,5 +244,8 @@ async def coach(session_id: str, socket: WebSocket, run_id: str | None = None, m
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         session.coaching = False
+        if record is not None:
+            record.updated_at = datetime.now(timezone.utc)
+            await asyncio.to_thread(store.save_battle_experience, record)
         with suppress(RuntimeError, WebSocketDisconnect):
             await socket.close()

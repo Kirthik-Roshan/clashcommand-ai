@@ -58,6 +58,10 @@ class GeminiWorkflowTests(unittest.TestCase):
         self.assertTrue(any(event["kind"] == "observations_recorded" and event["stage"] == "scout" for event in events))
 
     def test_model_strategy_revises_after_a_deterministic_rejection(self):
+        training = self.client.post('/api/v1/simulations').json()
+        step = self.client.post(f"/api/v1/simulations/{training['state']['id']}/step",
+                                json={"expected_version": 1, "cast_spell": True})
+        self.assertEqual(step.status_code, 200)
         scout = {"observations": [{"building_id": "cannon", "position": {"x": .8, "y": .6}, "confidence": .9}]}
         maneuver = {
             "troops": 11, "spells": 0, "use_hero": True, "entry": {"x": .2, "y": .9},
@@ -82,6 +86,8 @@ class GeminiWorkflowTests(unittest.TestCase):
         self.assertEqual(self.provider.call_count, 3)
         feedback = json.loads(self.provider.call_args.kwargs["contents"][1])
         self.assertEqual(feedback["validation_issues"][0]["code"], "ARMY_CAPACITY_EXCEEDED")
+        first_plan = json.loads(self.provider.call_args_list[1].kwargs["contents"][1])
+        self.assertIn("early_spell_expenditure", {item["kind"] for item in first_plan["historical_patterns_for_planning_only"]})
 
     def test_empty_observations_need_a_clearer_image(self):
         self.provider.return_value = SimpleNamespace(text='{"observations": []}')

@@ -42,6 +42,7 @@ export type Village = Input & {
   war_status: 'unknown' | 'none' | 'scheduled'; war_window: Interval | null;
 }
 export type Simulation = {
+  recovery?: import('./BattleMemory').RecoveryView;
   field: { id: string; role: 'hero' | 'troop' | 'defense'; hp: number; position: Point }[];
   policy?: Policy | null;
   decision?: { outcome: string; policy_id: string; trigger_event_id: string } | null;

@@ -1,3 +1,4 @@
+import { RecoveryMonitor } from './BattleMemory';
 import { ResourceMonitor } from './ResourceMonitor';
 import { useId, useRef, useState } from 'react';
 import { ArrowDownRight, ArrowUpRight, ChevronDown, Crosshair, FileUp, Frame, Headphones, Radio, ScanLine, ShieldCheck, Smartphone, Swords, Unplug, Volume2, VolumeX, WandSparkles } from 'lucide-react';
@@ -206,12 +207,13 @@ export function WarRoom({
       </Panel>
     </div>
 
-    <Panel title="Live Callouts" icon={<Headphones size={21}/>} className="live-callouts" actions={<Badge tone={live.status === 'active' ? 'success' : 'neutral'}>{live.status === 'connecting' ? 'Connecting' : stateLabels[phase]}</Badge>}>
+    <Panel title="Gemini Live Callouts" caption="Conversational advice. Verified recoveries appear in the Recovery Monitor." icon={<Headphones size={21}/>} className="live-callouts" actions={<Badge tone={live.status === 'active' ? 'success' : 'neutral'}>{live.status === 'connecting' ? 'Connecting' : stateLabels[phase]}</Badge>}>
       {live.error && <ErrorNote message={live.error}/>}
       {live.captions.length ? <ol className="caption-list" role="log">{live.captions.map((line) =>
         <li key={line.id}><WandSparkles size={15}/><span>{line.text}</span>{line.latency !== null && <small title="Elapsed from frame capture to first caption">{line.latency} ms</small>}</li>)}</ol>
         : <Empty>{live.status === 'active' ? 'Listening for a change on the battlefield.' : 'Start coaching when your attack begins.'}</Empty>}
     </Panel>
+    <RecoveryMonitor recovery={live.recovery}/>
     <ResourceMonitor data={live.resources} mode={live.samplingMode} setMode={live.setSamplingMode} running={live.status !== 'idle'}/>
   </div>;
 }

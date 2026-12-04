@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { CirclePlay, Crosshair, FlaskConical, Pause, RotateCcw, Zap } from 'lucide-react';
 import { type Simulation, ApiError, api, clock, getError, ms, title } from './api';
+import { RecoveryMonitor } from './BattleMemory';
 import { Badge, Empty, ErrorNote, Panel } from './ui';
 
 export type TacticalEvent = { id: string; at: string; text: string; tone?: string };
@@ -107,7 +108,7 @@ export function SimulationLab({ session, policyRunId }: { session: SimulationSes
     </Panel>
     <Panel title="Simulation controls" icon={<FlaskConical/>}>
       <div className="stack">
-        <label>Scenario<select value={scenario} onChange={(event) => setScenario(event.target.value)} disabled={busy || playing}>
+        <label>Scenario<select aria-label="Scenario" value={scenario} onChange={(event) => setScenario(event.target.value)} disabled={busy || playing}>
           <option value="low-hero-health">Low-health hero</option><option value="sustained-pressure">Sustained pressure</option>
         </select></label>
         <label>Playback speed<select value={speed} onChange={(event) => setSpeed(Number(event.target.value))}>
@@ -134,6 +135,7 @@ export function SimulationLab({ session, policyRunId }: { session: SimulationSes
       {events.length ? <ol className="review-list" aria-live="polite">{events.map((event) => <li className={event.tone ?? ''} key={event.id}><b>{event.text}</b></li>)}</ol>
         : <Empty>Advance the simulation to inspect its timer, observations and validated decisions.</Empty>}
     </Panel>
+    <RecoveryMonitor recovery={state?.recovery} synthetic/>
     <Panel title="State inspector" icon={<Crosshair/>}>
       {state ? <ul className="readout">{units.map((unit) => <li key={unit.id}><b>{title(unit.id)}</b><span>{unit.hp} HP</span></li>)}
         <li><b>Demo spell inventory</b><span>{spell}</span></li><li><b>State version</b><span>{state.state.version}</span></li>

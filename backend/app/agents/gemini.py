@@ -133,7 +133,7 @@ class GeminiScout:
 
     def propose(
         self, profile: PlayerProfile, observations: list[BuildingObservation], previous: AttackPlan,
-        rejection: ValidationResult | None,
+        rejection: ValidationResult | None, history: list[dict] | None = None,
     ) -> AttackPlan:
         visible = {item.id: item for item in observations if item.building_id is not None and item.position is not None}
         payload = {
@@ -146,6 +146,8 @@ class GeminiScout:
             "previous": previous.model_dump(mode="json") if rejection else None,
             "validation_issues": [issue.model_dump() for issue in rejection.issues] if rejection else [],
         }
+        if history:
+            payload["historical_patterns_for_planning_only"] = history
         proposal = self._generate([TACTICIAN_PROMPT, json.dumps(payload)], Maneuver)
         callouts = [
             Callout(kind="threat", text="Approximate structure candidate", evidence_ids=[key],
@@ -166,6 +168,7 @@ class GeminiScout:
     def advise(
         self, image: bytes, media_type: str, inventory: BattleInventory, profile: PlayerProfile,
         observations: list[BuildingObservation], previous: AttackPlan, rejection: ValidationResult | None,
+        history: list[dict] | None = None,
     ) -> AttackPlan:
         visible = {item.id: item for item in observations if item.building_id is not None and item.position is not None}
         payload = {
@@ -186,6 +189,8 @@ class GeminiScout:
             "conditional on an available troop or spell and leave unit and quantity null. Omit player names, "
             "hidden traps, assumed stats, and claims about game state you cannot see. Ground threats using supplied IDs."
         )
+        if history:
+            payload["historical_patterns_for_planning_only"] = history
         answer = self._generate([
             prompt, json.dumps(payload), types.Part.from_bytes(data=image, mime_type=media_type),
         ], AdvisoryPlan)

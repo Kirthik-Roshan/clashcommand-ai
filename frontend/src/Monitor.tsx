@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Aperture, Film, MonitorUp, ScanLine, Volume2 } from 'lucide-react';
-import { clock, getError, ms } from './api';
+import { api, clock, getError, ms } from './api';
 import { Badge, Empty, ErrorNote, Panel } from './ui';
 
 type Source = { kind: 'replay'; url: string; name: string } | { kind: 'capture'; stream: MediaStream };
@@ -18,7 +18,7 @@ function pixelsChanged(previous: Uint8ClampedArray, current: Uint8ClampedArray) 
   return changed / (width * height);
 }
 
-export function BattleMonitor() {
+export function BattleMonitor({ profile, runId }: { profile: string; runId?: string }) {
   const [source, setSource] = useState<Source>();
   const [error, setError] = useState('');
   const [reading, setReading] = useState<Reading>();
@@ -26,6 +26,10 @@ export function BattleMonitor() {
   const [rate, setRate] = useState(4);
   const [voice, setVoice] = useState(false);
   const [capturePending, setCapturePending] = useState(false);
+  const [outcome, setOutcome] = useState('');
+  const [synthetic, setSynthetic] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [saving, setSaving] = useState(false);
   const mounted = useRef(false);
   const video = useRef<HTMLVideoElement>(null);
   const speech = useRef(voice);
@@ -94,7 +98,19 @@ export function BattleMonitor() {
     return () => { player.cancelVideoFrameCallback(frame); player.removeEventListener('seeking', reset); };
   }, [source, rate]);
 
-  const startSource = (value?: Source) => { setError(''); setReading(undefined); setAlerts([]); setSource(value); };
+  const startSource = (value?: Source) => {
+    setError(''); setReading(undefined); setAlerts([]); setSaved(false); setOutcome(''); setSynthetic(false); setSource(value);
+  };
+
+  async function saveReview() {
+    setSaving(true); setError('');
+    try {
+      await api('/battle-memory/' + encodeURIComponent(profile) + '/replays', 'POST',
+        { run_id: runId, outcome: outcome || null, synthetic });
+      setSaved(true);
+    } catch (error) { setError(getError(error)); }
+    finally { setSaving(false); }
+  }
 
   async function capture() {
     setCapturePending(true); setError('');
@@ -126,7 +142,17 @@ export function BattleMonitor() {
         <button className="button" onClick={() => void capture()} disabled={capturePending}><MonitorUp size={16}/> {capturePending ? 'Waiting for selection…' : 'Share capture window'}</button>
         {source && <button className="button" onClick={() => startSource()} disabled={capturePending}>Close source</button>}
       </div>
-      {source?.kind === 'replay' && <p className="small muted">{source.name}</p>}
+      {source?.kind === 'replay' && <div className="stack">
+        <p className="small muted">{source.name}</p>
+        <label>Observed outcome <select value={outcome} onChange={(event) => setOutcome(event.target.value)} disabled={saved || saving}>
+          <option value="">Unknown</option><option>Victory</option><option>Defeat</option><option>Draw</option>
+        </select></label>
+        <label className="check"><input type="checkbox" checked={synthetic} disabled={saved || saving}
+          onChange={(event) => setSynthetic(event.target.checked)}/> Synthetic recording</label>
+        <button className="button" onClick={() => void saveReview()} disabled={!reading || saved || saving}>
+          {saved ? 'Review saved' : saving ? 'Saving?' : 'Save replay review'}
+        </button>
+      </div>}
       {error && <ErrorNote message={error}/>}
     </Panel>
     <Panel title="Frame observations" icon={<ScanLine/>} actions={<Badge tone={reading ? 'success' : 'neutral'}>{reading && source ? 'Samples received' : 'Idle'}</Badge>}>
