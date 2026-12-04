@@ -7,7 +7,8 @@ from uuid import uuid4
 from ..contracts.game import BuildingObservation, PlayerProfile, Point
 from ..contracts.runs import AttackPlan, BattleProposal, BattleResult, Callout, EventDetails, RunError, ValidationResult
 from ..db import SqliteStore
-from .battle_fixture import BattleFixture, revise_fixture_plan, validate_fixture_attack
+from ..game.attack import is_visible, validate_attack
+from .battle_fixture import BattleFixture, revise_fixture_plan
 from .gemini import GeminiScoutError
 
 logger = logging.getLogger(__name__)
@@ -54,7 +55,7 @@ def run_battle(
 
 def _plan_from_observations(plan: AttackPlan, observations: list[BuildingObservation]) -> AttackPlan | None:
     for sighting in observations:
-        if sighting.building_id is None or sighting.position is None:
+        if not is_visible(sighting) or sighting.position is None:
             continue
         entry = Point(x=0.18 if sighting.position.x >= 0.5 else 0.82, y=0.85)
         callouts = [
@@ -81,7 +82,7 @@ def _plan_battle(
         ))
 
         started = perf_counter()
-        validation = validate_fixture_attack(proposal, profile, observations, fixture.catalog)
+        validation = validate_attack(proposal, profile, observations, fixture.catalog)
         store.append_event(run_id, EventDetails(
             stage="critic", kind="validation_completed", attempt=attempt,
             duration_ms=(perf_counter() - started) * 1000, data=validation.model_dump(mode="json"),

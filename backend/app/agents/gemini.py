@@ -8,8 +8,8 @@ from httpx import RequestError, TimeoutException
 from pydantic import Field, ValidationError
 
 from ..contracts.game import BuildingObservation, Confidence, Contract, Point
+from ..game.catalog import MIN_VISIBLE_CONFIDENCE
 
-MIN_CONFIDENCE = 0.65
 SCOUT_PROMPT = """Identify only clearly visible structures in this Clash of Clans screenshot.
 Use the supported building IDs in the output schema. Return 'unknown' when unsure.
 Return approximate center points normalized to [0,1] with a top-left origin.
@@ -72,6 +72,6 @@ class GeminiScout:
         return [BuildingObservation(
             id=f"obs-{index}",
             building_id=(detection.building_id if detection.building_id != "unknown"
-                         and detection.confidence >= MIN_CONFIDENCE else None),
+                         and detection.confidence >= MIN_VISIBLE_CONFIDENCE else None),
             position=detection.position, confidence=detection.confidence, source="model", observed_at=now,
         ) for index, detection in enumerate(detections, start=1)]
