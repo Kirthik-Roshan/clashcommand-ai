@@ -1,0 +1,96 @@
+import json
+import os
+import unittest
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+from google.genai.errors import APIError
+from httpx import ReadTimeout
+from PIL import Image
+
+from backend.app.main import create_app
+
+METADATA = {"kind": "battle", "mode": "gemini", "profile": {"id": "profile-01", "version": 1}}
+
+
+class GeminiWorkflowTests(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(TemporaryDirectory())
+        self.database = Path(directory) / "test.sqlite3"
+        self.enterContext(patch.dict(os.environ, {"GEMINI_API_KEY": "test-key", "GEMINI_MODEL": "test-scout"}))
+        self.client = self.enterContext(TestClient(create_app(self.database)))
+        constructor = self.enterContext(patch("backend.app.agents.gemini.genai.Client"))
+        self.provider = constructor.return_value.__enter__.return_value.models.generate_content
+        with BytesIO() as file:
+            Image.new("RGB", (4, 4)).save(file, format="PNG")
+            self.screenshot = file.getvalue()
+
+    def upload(self, contents: bytes | None = None, *, filename: str = "demo.png", media_type: str = "image/png"):
+        return self.client.post("/api/v1/runs", data={"request": json.dumps(METADATA)},
+                                files={"image": (filename, self.screenshot if contents is None else contents, media_type)})
+
+    def read_run(self, response) -> tuple[dict, list[dict]]:
+        self.assertEqual(response.status_code, 202, response.text)
+        path = f"/api/v1/runs/{response.json()['run_id']}"
+        return self.client.get(path).json(), self.client.get(f"{path}/events").json()["events"]
+
+    def test_upload_returns_validated_scout_observations_and_demo_plan(self):
+        self.provider.return_value = SimpleNamespace(text=json.dumps({"observations": [
+            {"building_id": "cannon", "position": {"x": 0.73, "y": 0.4}, "confidence": 0.9},
+            {"building_id": "archer-tower", "position": {"x": 0.22, "y": 0.3}, "confidence": 0.2},
+        ]}))
+        run, events = self.read_run(self.upload())
+        self.assertEqual(run["status"], "approved")
+        self.assertEqual(run["mode"], "gemini")
+        first, second = run["result"]["observations"]
+        self.assertEqual((first["source"], first["building_id"]), ("model", "cannon"))
+        self.assertIsNone(second["building_id"])
+        self.assertEqual(run["result"]["plan"]["callouts"][0]["evidence_ids"], [first["id"]])
+        self.assertEqual(run["result"]["plan"]["army"], {"demo-troop": 10})
+        self.assertEqual(self.provider.call_count, 1)
+        kwargs = self.provider.call_args.kwargs
+        self.assertEqual(kwargs["contents"][1].inline_data.mime_type, "image/png")
+        self.assertEqual(kwargs["config"].response_mime_type, "application/json")
+        self.assertTrue(any(event["kind"] == "observations_recorded" and event["stage"] == "scout" for event in events))
+
+    def test_empty_observations_need_a_clearer_image(self):
+        self.provider.return_value = SimpleNamespace(text='{"observations": []}')
+        run, _ = self.read_run(self.upload())
+        self.assertEqual(run["status"], "needs_input")
+        self.assertEqual(run["error"]["code"], "INSUFFICIENT_OBSERVATIONS")
+
+    def test_provider_errors_and_invalid_output_have_safe_terminal_codes(self):
+        for failure, code in (
+            (ReadTimeout("private details"), "MODEL_TIMEOUT"),
+            (APIError(429, {"error": {"message": "private details"}}), "MODEL_RATE_LIMITED"),
+            (None, "INVALID_MODEL_OUTPUT"),
+        ):
+            with self.subTest(code=code):
+                self.provider.side_effect = failure
+                self.provider.return_value = SimpleNamespace(text="private details")
+                run, events = self.read_run(self.upload())
+                self.assertEqual(run["status"], "failed")
+                self.assertEqual(run["error"]["code"], code)
+                self.assertEqual(events[-1]["data"]["code"], code)
+                self.assertNotIn("private details", json.dumps([run, events]))
+
+    def test_invalid_and_oversized_images_never_reach_provider(self):
+        self.assertEqual(self.upload(b"corrupt").json()["detail"]["code"], "INVALID_IMAGE")
+        self.assertEqual(self.upload(media_type="image/gif").status_code, 415)
+        with patch("backend.app.submission.MAX_IMAGE_BYTES", 10):
+            self.assertEqual(self.upload().status_code, 413)
+        self.provider.assert_not_called()
+
+    def test_upload_requires_provider_configuration(self):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}):
+            with TemporaryDirectory() as directory:
+                with TestClient(create_app(Path(directory) / "test.sqlite3")) as unconfigured:
+                    result = unconfigured.post("/api/v1/runs", data={"request": json.dumps(METADATA)},
+                                               files={"image": ("demo.png", self.screenshot, "image/png")})
+        self.assertEqual(result.status_code, 503)
+        self.assertEqual(result.json()["detail"]["code"], "GEMINI_NOT_CONFIGURED")
+        self.provider.assert_not_called()

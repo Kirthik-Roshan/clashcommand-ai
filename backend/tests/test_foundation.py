@@ -86,12 +86,15 @@ class FoundationTests(unittest.TestCase):
         self.assertEqual(profile.json()["source"], "fixture")
         self.assertEqual(self.client.get("/api/v1/villages/village-01").json()["war_status"], "scheduled")
         self.assertEqual(self.client.get("/api/v1/runs/missing/events").status_code, 404)
-        request = example("battle")["request"]
         self.assertEqual(self.client.post("/api/v1/runs", json={}).status_code, 422)
-        response = self.client.post("/api/v1/runs", json=request)
-        self.assertEqual(response.status_code, 503)
-        self.assertEqual(response.json()["detail"]["code"], "RUNNER_NOT_READY")
-        self.assertEqual(self.client.get("/openapi.json").status_code, 200)
+        gemini = example("battle")["request"] | {"mode": "gemini", "fixture_id": None}
+        response = self.client.post("/api/v1/runs", json=gemini)
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json()["detail"]["code"], "IMAGE_REQUIRED")
+        schema = self.client.get("/openapi.json").json()
+        content = schema["paths"]["/api/v1/runs"]["post"]["requestBody"]["content"]
+        self.assertIn("multipart/form-data", content)
+        self.assertIn("BattleRunRequest", schema["components"]["schemas"])
 
     def test_lifecycle_requires_matching_validation_and_persists(self):
         run_id = self.create_run()
@@ -131,6 +134,19 @@ class FoundationTests(unittest.TestCase):
         pinned = self.store.get_run(run_id).input
         self.assertEqual(self.store.get_profile(pinned.id, pinned.version).troop_capacity, 10)
         self.assertEqual(self.store.get_profile(pinned.id).troop_capacity, 20)
+
+    def test_api_restart_finishes_interrupted_runs(self):
+        queued = self.create_run()
+        running = self.create_run()
+        self.store.start_run(running)
+        with TestClient(create_app(self.database)) as restarted:
+            for run_id in (queued, running):
+                path = f"/api/v1/runs/{run_id}"
+                run = restarted.get(path).json()
+                self.assertEqual(run["status"], "failed")
+                self.assertEqual(run["error"]["code"], "RUN_INTERRUPTED")
+                last = restarted.get(f"{path}/events").json()["events"][-1]
+                self.assertEqual(last["kind"], "run_finished")
 
     def test_concurrent_events_have_distinct_ordered_sequences(self):
         run_id = self.create_run()

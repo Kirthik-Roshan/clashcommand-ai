@@ -11,6 +11,7 @@ from .contracts.runs import (
     EventDetails,
     EventsPage,
     RunCreated,
+    RunDashboard,
     RunError,
     RunInput,
     RunKind,
@@ -99,6 +100,20 @@ class SqliteStore:
                 "INSERT INTO snapshots (kind, id, version, payload) VALUES (?, ?, ?, ?)",
                 (kind, snapshot.id, snapshot.version, snapshot.model_dump_json()),
             )
+
+    def fail_interrupted_runs(self) -> None:
+        """The demo uses one API process per database, so in-flight runs at startup were interrupted."""
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute("SELECT view FROM runs WHERE json_extract(view, '$.status') IN ('queued', 'running')")
+            for row in rows.fetchall():
+                view = RunView.model_validate_json(row[0])
+                finished = RunView(**(view.model_dump() | {"status": "failed", "error": RunError(
+                    code="RUN_INTERRUPTED", message="The API restarted before the workflow finished. Start a new run.",
+                )}))
+                self._write_run(db, finished, EventDetails(
+                    stage="runner", kind="run_finished", data={"status": "failed", "code": "RUN_INTERRUPTED"},
+                ))
 
     def get_profile(self, snapshot_id: str, version: int | None = None) -> PlayerProfile:
         return PlayerProfile.model_validate_json(self._get_snapshot("battle", snapshot_id, version))
@@ -205,6 +220,8 @@ class SqliteStore:
             ):
                 raise RunStateError("Approval requires passing validation for the proposal and snapshot")
             details = EventDetails(stage="runner", kind="run_finished", data={"status": status})
+            if error is not None:
+                details.data["code"] = error.code
             self._write_run(db, finished, details)
 
     def _write_run(self, db: sqlite3.Connection, view: RunView, details: EventDetails) -> None:
@@ -226,9 +243,29 @@ class SqliteStore:
     def get_events(self, run_id: str, after: int, limit: int) -> EventsPage:
         with self._connection() as db:
             self._read_run(db, run_id)
+            return self._read_event_page(db, run_id, after, limit)
+
+    def get_dashboard(self, run_id: str, after: int, limit: int) -> RunDashboard:
+        with self._connection() as db:
+            db.execute("BEGIN")
+            run = self._read_run(db, run_id)
             rows = db.execute(
-                "SELECT payload FROM agent_events WHERE run_id = ? AND seq > ? ORDER BY seq LIMIT ?",
-                (run_id, after, limit),
+                """SELECT payload FROM agent_events WHERE run_id = ? AND seq IN (
+                    SELECT MAX(seq) FROM agent_events WHERE run_id = ?
+                    GROUP BY json_extract(payload, '$.stage'), json_extract(payload, '$.kind')
+                ) ORDER BY seq""",
+                (run_id, run_id),
             ).fetchall()
+            return RunDashboard(
+                run=run, panel_events=[AgentEvent.model_validate_json(row[0]) for row in rows],
+                activity=self._read_event_page(db, run_id, after, limit),
+            )
+
+    @staticmethod
+    def _read_event_page(db: sqlite3.Connection, run_id: str, after: int, limit: int) -> EventsPage:
+        rows = db.execute(
+            "SELECT payload FROM agent_events WHERE run_id = ? AND seq > ? ORDER BY seq LIMIT ?",
+            (run_id, after, limit),
+        ).fetchall()
         events = [AgentEvent.model_validate_json(row[0]) for row in rows]
         return EventsPage(events=events, next_after=events[-1].seq if events else after)

@@ -1,0 +1,37 @@
+{
+  "catalog": {
+    "version": "demo-v1",
+    "troop_slots": {"demo-troop": 1},
+    "spell_slots": {"demo-spell": 1}
+  },
+  "observations": [
+    {
+      "id": "obs-1",
+      "building_id": "demo-defense",
+      "position": {"x": 0.72, "y": 0.35},
+      "confidence": 0.9,
+      "source": "fixture",
+      "observed_at": "2026-12-04T12:00:00Z"
+    }
+  ],
+  "initial_plan": {
+    "army": {"demo-troop": 11},
+    "spells": {},
+    "hero_ids": [],
+    "entry": {"x": 0.18, "y": 0.8},
+    "callouts": [
+      {
+        "kind": "threat",
+        "text": "Visible defense",
+        "evidence_ids": ["obs-1"],
+        "position": {"x": 0.72, "y": 0.35}
+      },
+      {
+        "kind": "deploy",
+        "text": "Deploy at the southwest entry",
+        "evidence_ids": [],
+        "position": {"x": 0.18, "y": 0.8}
+      }
+    ]
+  }
+}
