@@ -195,3 +195,9 @@ class AgentEvent(EventDetails):
 class EventsPage(Contract):
     events: list[AgentEvent]
     next_after: Count
+
+
+class RunDashboard(Contract):
+    run: RunView
+    panel_events: list[AgentEvent]
+    activity: EventsPage

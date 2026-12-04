@@ -78,6 +78,20 @@ class OfflineBattleTests(unittest.TestCase):
         self.assertEqual(result["input"]["version"], 2)
         self.assertEqual(result["result"]["plan"]["army"], {"demo-troop": 4})
 
+    def test_dashboard_retains_panel_state_when_activity_is_drained(self):
+        result, path = self.run_battle()
+        first = self.client.get(f"{path}/dashboard", params={"limit": 2}).json()
+        self.assertEqual(first["run"], result)
+        self.assertEqual(first["activity"]["next_after"], 2)
+        panels = {(event["stage"], event["kind"]): event for event in first["panel_events"]}
+        self.assertTrue(panels["critic", "validation_completed"]["data"]["passed"])
+        self.assertTrue(panels["reviewer", "tool_completed"]["data"]["passed"])
+        self.assertEqual(panels["scout", "observations_recorded"]["data"]["source"], "fixture")
+        last_seq = first["panel_events"][-1]["seq"]
+        drained = self.client.get(f"{path}/dashboard", params={"after": last_seq}).json()
+        self.assertEqual(drained["panel_events"], first["panel_events"])
+        self.assertEqual(drained["activity"], {"events": [], "next_after": last_seq})
+
     def test_unknown_fixture_and_profile_are_rejected(self):
         bad_fixture = self.request | {"fixture_id": "missing"}
         bad_profile = self.request | {"profile": {"id": "missing", "version": 1}}

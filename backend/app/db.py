@@ -11,6 +11,7 @@ from .contracts.runs import (
     EventDetails,
     EventsPage,
     RunCreated,
+    RunDashboard,
     RunError,
     RunInput,
     RunKind,
@@ -242,9 +243,29 @@ class SqliteStore:
     def get_events(self, run_id: str, after: int, limit: int) -> EventsPage:
         with self._connection() as db:
             self._read_run(db, run_id)
+            return self._read_event_page(db, run_id, after, limit)
+
+    def get_dashboard(self, run_id: str, after: int, limit: int) -> RunDashboard:
+        with self._connection() as db:
+            db.execute("BEGIN")
+            run = self._read_run(db, run_id)
             rows = db.execute(
-                "SELECT payload FROM agent_events WHERE run_id = ? AND seq > ? ORDER BY seq LIMIT ?",
-                (run_id, after, limit),
+                """SELECT payload FROM agent_events WHERE run_id = ? AND seq IN (
+                    SELECT MAX(seq) FROM agent_events WHERE run_id = ?
+                    GROUP BY json_extract(payload, '$.stage'), json_extract(payload, '$.kind')
+                ) ORDER BY seq""",
+                (run_id, run_id),
             ).fetchall()
+            return RunDashboard(
+                run=run, panel_events=[AgentEvent.model_validate_json(row[0]) for row in rows],
+                activity=self._read_event_page(db, run_id, after, limit),
+            )
+
+    @staticmethod
+    def _read_event_page(db: sqlite3.Connection, run_id: str, after: int, limit: int) -> EventsPage:
+        rows = db.execute(
+            "SELECT payload FROM agent_events WHERE run_id = ? AND seq > ? ORDER BY seq LIMIT ?",
+            (run_id, after, limit),
+        ).fetchall()
         events = [AgentEvent.model_validate_json(row[0]) for row in rows]
         return EventsPage(events=events, next_after=events[-1].seq if events else after)

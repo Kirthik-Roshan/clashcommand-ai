@@ -15,7 +15,7 @@ from .agents.gemini import GeminiScout
 from .agents.village import run_fixture_village
 from .agents.village_fixture import VillageFixtureCatalog, load_village_catalog
 from .contracts.game import PlayerProfile, VillageState
-from .contracts.runs import EventsPage, RunCreated, RunView
+from .contracts.runs import EventsPage, RunCreated, RunDashboard, RunView
 from .db import RecordNotFound, SqliteStore, StaleSnapshot
 from .submission import RunSubmission, check_screenshot, parse_submission, request_adapter
 
@@ -143,6 +143,14 @@ def create_app(database_path: Path | None = None) -> FastAPI:
         limit: Annotated[int, Query(ge=1, le=100)] = 100,
     ) -> EventsPage:
         return store.get_events(run_id, after, limit)
+
+    @app.get("/api/v1/runs/{run_id}/dashboard")
+    def get_dashboard(
+        run_id: str,
+        after: Annotated[int, Query(ge=0)] = 0,
+        limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    ) -> RunDashboard:
+        return store.get_dashboard(run_id, after, limit)
 
     default_openapi = app.openapi
 

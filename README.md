@@ -80,6 +80,16 @@ Each developer owns their API-facing adapter and tests. Developer 2's functions 
 
 ## Contract and storage handoff
 
+`GET /api/v1/runs/{run_id}/dashboard?after=0&limit=25` returns one consistent snapshot for a dashboard poll. `run` contains status and the approved battle or village plan. `panel_events` contains the latest event of each kind per agent stage, even when the activity cursor has caught up. `activity` contains the incremental log page. Poll this endpoint for the current battle and for the village run when that card is active.
+
+| Dashboard panel | Data binding |
+| --- | --- |
+| Enemy Base Analysis and Scout | Display the selected image or labelled fixture in the browser. Draw normalized observation positions from the Scout event. Group visible building IDs by count and preserve unknowns. |
+| Attack Strategy and Blueprint | Use the approved battle plan's army, spells, entry point, and callouts. Resolve `evidence_ids` against Scout observations. |
+| Agent statuses, Critic, and Chief Reviewer | Use `panel_events` for stage and validation summaries, `run.status` for the final decision, and `activity` for the complete rejection and revision history. |
+| Village Planner | Use the approved village plan's scheduled and deferred entries. Group costs by resource and calculate elapsed time from schedule dates. |
+| Live Battle Monitor, Tactical Alerts, and Simulator | Show an unavailable state until a labelled replay or simulation supplies actual state and events. Screenshot estimates do not establish hidden traps, hero health, success odds, or predicted stars. |
+
 - `backend/app/contracts/game.py` defines player and village snapshots, observations, and the optional simulator types. `AgentAction` is a discriminated union. Coordinates use the original image's top-left origin with `x` and `y` in `[0,1]`. Time fields are timezone aware and serialize in UTC.
 - `backend/app/contracts/runs.py` defines run requests and responses, plans, proposals, validation, and event pages. Every request has a battle or village `kind`, an explicit `fixture` or `gemini` mode, and an input ID/version. Result `kind` matches the run. An approved run has a result and an unsuccessful terminal run has a structured error.
 - `contracts/examples/battle.json` and `village.json` contain `request`, `accepted`, `run`, and `events` from representative mock flows. The canned events are UI examples. A real runner writes its own events and timings.
