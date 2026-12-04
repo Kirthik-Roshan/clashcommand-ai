@@ -88,7 +88,7 @@ Each developer owns their API-facing adapter and tests. Developer 2's functions 
 | Attack Strategy and Blueprint | Use the approved battle plan's army, spells, entry point, and callouts. Resolve `evidence_ids` against Scout observations. |
 | Agent statuses, Critic, and Chief Reviewer | Use `panel_events` for stage and validation summaries, `run.status` for the final decision, and `activity` for the complete rejection and revision history. |
 | Village Planner | Use the approved village plan's scheduled and deferred entries. Group costs by resource and calculate elapsed time from schedule dates. |
-| Live Battle Monitor, Tactical Alerts, and Simulator | Show an unavailable state until a labelled replay or simulation supplies actual state and events. Screenshot estimates do not establish hidden traps, hero health, success odds, or predicted stars. |
+| Live Battle Monitor, Tactical Alerts, and Simulator | In Simulation Lab, use the seeded state, `hero_hp_low` and `timer_changed` events, and applied actions. Label the monitor as simulated. The screenshot workflow has no live battle data, hidden-trap locations, hero health, success odds, or predicted stars. |
 
 - `backend/app/contracts/game.py` defines player and village snapshots, observations, and the optional simulator types. `AgentAction` is a discriminated union. Coordinates use the original image's top-left origin with `x` and `y` in `[0,1]`. Time fields are timezone aware and serialize in UTC.
 - `backend/app/contracts/runs.py` defines run requests and responses, plans, proposals, validation, and event pages. Every request has a battle or village `kind`, an explicit `fixture` or `gemini` mode, and an input ID/version. Result `kind` matches the run. An approved run has a result and an unsuccessful terminal run has a structured error.
@@ -100,6 +100,10 @@ Each developer owns their API-facing adapter and tests. Developer 2's functions 
 - The runners call `validate_attack`, `schedule_upgrades`, and `validate_schedule` from `backend/app/game/`. Offline runs use the source-labelled catalogs under `data/fixtures/` and retain the same API envelopes.
 
 The tool interface for the first handoff is `validate_attack(proposal, profile, observations, catalog) -> ValidationResult`, `schedule_upgrades(village, ranked_ids, catalog) -> UpgradePlan`, and `validate_schedule(proposal, village, catalog) -> ValidationResult`. Declare the catalog type in `backend/app/game/`. For the synthetic scenarios, `demo-troop` costs one army slot, `demo-building-02` uses 100 gold and two builder hours, and `demo-troop-02` uses 150 elixir and one lab hour. Choose a fixture hero-upgrade duration and priority that produce a war-window overlap. Keep war windows half-open and use the fixture's `as_of` time as the planning clock.
+
+### Run the seeded Simulation Lab
+
+`POST /api/v1/simulations` starts the synthetic `low-hero-health` scenario. Read or refresh a session with `GET /api/v1/simulations/{id}` and advance a tick with `POST /api/v1/simulations/{id}/step`, sending `{"expected_version": 1}` for the first step. The response includes the resulting state, events from the tick, any applied ability, and measured decision duration. Use the returned `state.version` for the next step. Stale retries return `409` with the current version. Simulation sessions are in memory and reset with the API process.
 
 ## Git workflow
 

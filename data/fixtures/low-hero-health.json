@@ -1,0 +1,11 @@
+{
+  "id": "low-hero-health",
+  "source_ref": "Synthetic Scenario Lab fixture. Health and timing are illustrative.",
+  "hero_id": "demo-hero",
+  "starting_hp": 80,
+  "damage_per_step": 20,
+  "ability_threshold": 65,
+  "ability_recovery": 20,
+  "duration_seconds": 30,
+  "step_seconds": 5
+}
