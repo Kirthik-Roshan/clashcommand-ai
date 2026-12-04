@@ -115,10 +115,21 @@ class BattleEvent(Contract):
     state_version: Version
     source: Literal["simulation", "replay", "detected"]
     at: UtcTimestamp
-    kind: Literal["hero_hp_low", "timer_changed"]
+    kind: Literal["hero_hp_low", "timer_changed", "trap_triggered", "spell_cast"]
     actor_id: Identifier | None = None
     value: Count
     confidence: Confidence | None = None
+
+
+class AbilityPolicy(Contract):
+    id: Literal["demo-low-health"] = "demo-low-health"
+    trigger: Literal["hero_hp_low"] = "hero_hp_low"
+    action: Literal["use_ability"] = "use_ability"
+    source: Literal["simulation"] = "simulation"
+    actor_id: Identifier
+    hp_threshold: Version
+    minimum_confidence: Literal[1.0] = 1.0
+    requires_current_version: Literal[True] = True
 
 
 class ActionBase(Contract):

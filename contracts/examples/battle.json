@@ -15,6 +15,7 @@
     "input": {"id": "profile-01", "version": 1, "catalog_version": "demo-v1"},
     "result": {
       "kind": "battle",
+      "alternate_entry": {"x": 0.82, "y": 0.78},
       "proposal_id": "proposal-2",
       "observations": [
         {

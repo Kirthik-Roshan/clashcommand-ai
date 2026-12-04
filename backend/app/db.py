@@ -165,6 +165,12 @@ class SqliteStore:
             self._append_event(db, view.run_id, EventDetails(stage="runner", kind="run_queued"))
         return RunCreated(run_id=view.run_id)
 
+    def recent_runs(self, limit: int) -> list[RunView]:
+        with self._connection() as db:
+            return [RunView.model_validate_json(row[0]) for row in db.execute(
+                "SELECT view FROM runs ORDER BY rowid DESC LIMIT ?", (limit,),
+            )]
+
     def get_run(self, run_id: str) -> RunView:
         with self._connection() as db:
             return self._read_run(db, run_id)

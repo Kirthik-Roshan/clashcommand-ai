@@ -3,6 +3,7 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, JsonValue, model_validator
 
 from .game import (
+    AbilityPolicy,
     BuildingObservation,
     Contract,
     Count,
@@ -103,11 +104,14 @@ class BattleRunRequest(RunRequestBase):
     kind: Literal["battle"]
     profile: SnapshotRef
     fixture_id: Identifier | None = None
+    strategy: Literal["local", "gemini"] = "local"
 
     @model_validator(mode="after")
     def correct_fixture_mode(self) -> Self:
         if (self.mode == "fixture") != (self.fixture_id is not None):
             raise ValueError("fixture_id is required exactly in fixture mode")
+        if self.mode == "fixture" and self.strategy == "gemini":
+            raise ValueError("Gemini strategy requires Gemini screenshot mode")
         return self
 
 
@@ -128,6 +132,8 @@ class BattleResult(Contract):
     proposal_id: Identifier
     observations: list[BuildingObservation]
     plan: AttackPlan
+    alternate_entry: Point | None = None
+    contingency: AbilityPolicy | None = None
 
 
 class VillageResult(Contract):

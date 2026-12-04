@@ -57,6 +57,32 @@ class GeminiWorkflowTests(unittest.TestCase):
         self.assertEqual(kwargs["config"].response_mime_type, "application/json")
         self.assertTrue(any(event["kind"] == "observations_recorded" and event["stage"] == "scout" for event in events))
 
+    def test_model_strategy_revises_after_a_deterministic_rejection(self):
+        scout = {"observations": [{"building_id": "cannon", "position": {"x": .8, "y": .6}, "confidence": .9}]}
+        maneuver = {
+            "troops": 11, "spells": 0, "use_hero": True, "entry": {"x": .2, "y": .9},
+            "deployment": {"x": .3, "y": .7}, "threats": ["vision-1"],
+        }
+        self.provider.side_effect = [
+            SimpleNamespace(text=json.dumps(payload)) for payload in (scout, maneuver, maneuver | {"troops": 10})
+        ]
+        with patch.dict(METADATA, {"strategy": "gemini"}):
+            run, events = self.read_run(self.upload())
+        self.assertEqual(run["status"], "approved")
+        self.assertEqual(run["result"]["plan"]["army"], {"demo-troop": 10})
+        self.assertGreater(run["result"]["alternate_entry"]["x"], .5)
+        self.assertEqual(run["result"]["contingency"]["actor_id"], "demo-hero")
+        simulation = self.client.post("/api/v1/simulations", params={"policy_run_id": run["run_id"]}).json()
+        self.assertEqual(simulation["policy"], run["result"]["contingency"])
+        observed = self.client.post(f"/api/v1/simulations/{simulation['state']['id']}/step",
+                                    json={"expected_version": 1}).json()
+        self.assertEqual(observed["decision"]["outcome"], "applied")
+        critic = [event for event in events if event["kind"] == "validation_completed"]
+        self.assertEqual([event["data"]["passed"] for event in critic], [False, True])
+        self.assertEqual(self.provider.call_count, 3)
+        feedback = json.loads(self.provider.call_args.kwargs["contents"][1])
+        self.assertEqual(feedback["validation_issues"][0]["code"], "ARMY_CAPACITY_EXCEEDED")
+
     def test_empty_observations_need_a_clearer_image(self):
         self.provider.return_value = SimpleNamespace(text='{"observations": []}')
         run, _ = self.read_run(self.upload())

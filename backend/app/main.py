@@ -3,10 +3,12 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from functools import partial
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
+from dotenv import dotenv_values
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
 from pydantic import TypeAdapter
 
 from .agents.battle import run_battle
@@ -15,22 +17,29 @@ from .agents.gemini import GeminiScout
 from .agents.village import run_fixture_village
 from .game.catalog import UpgradeCatalog, load_fixture_upgrade_catalog
 from .game.simulation import (
-    SimulationFinished, SimulationStep, SimulationStore, SimulationView, StaleSimulation, load_fixture_simulation,
+    SimulationFinished, SimulationStep, SimulationStore, SimulationView, SpellUnavailable, StaleSimulation, load_fixture_simulation,
 )
 from .contracts.game import PlayerProfile, VillageState
-from .contracts.runs import EventsPage, RunCreated, RunDashboard, RunView
+from .contracts.runs import BattleResult, EventsPage, RunCreated, RunDashboard, RunView
+from .demo_setup import DemoArmySettings, DemoVillageSettings
 from .db import RecordNotFound, SqliteStore, StaleSnapshot
 from .submission import RunSubmission, check_screenshot, parse_submission, request_adapter
 
 ROOT = Path(__file__).resolve().parents[2]
+FRONTEND = ROOT / "frontend" / "dist"
 SNAPSHOT_FIXTURES = ROOT / "contracts" / "examples" / "snapshots.json"
 RUN_REQUEST_SCHEMA = request_adapter.json_schema(ref_template="#/components/schemas/{model}")
 RUN_REQUEST_MODELS = RUN_REQUEST_SCHEMA.pop("$defs")
 
 
 def create_app(database_path: Path | None = None) -> FastAPI:
+    settings = dotenv_values(ROOT / ".env")
+
+    def setting(name: str, default: str = "") -> str:
+        return os.environ.get(name, settings.get(name) or default)
+
     path = database_path if database_path is not None else Path(
-        os.environ.get("CLASH_DB_PATH", str(ROOT / ".local" / "clash.sqlite3"))
+        setting("CLASH_DB_PATH", str(ROOT / ".local" / "clash.sqlite3"))
     )
     store = SqliteStore(path)
 
@@ -45,13 +54,49 @@ def create_app(database_path: Path | None = None) -> FastAPI:
         application.state.battle_fixture = load_battle_fixture()
         application.state.village_catalog = load_fixture_upgrade_catalog()
         application.state.simulations = SimulationStore(load_fixture_simulation())
-        key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-        model = os.environ.get("GEMINI_MODEL")
+        key = setting("GEMINI_API_KEY") or setting("GOOGLE_API_KEY")
+        model = setting("GEMINI_MODEL")
         application.state.scout = GeminiScout(key, model) if key and model else None
         store.fail_interrupted_runs()
         yield
 
     app = FastAPI(title="ClashCommand AI", version="1.0", lifespan=lifespan)
+
+    built = (FRONTEND / "assets").is_dir()
+    if built:
+        app.mount("/assets", StaticFiles(directory=FRONTEND / "assets"), name="assets")
+
+    @app.get("/", include_in_schema=False)
+    def war_room() -> FileResponse:
+        page = FRONTEND / "index.html"
+        if not built or not page.is_file():
+            raise HTTPException(status_code=503, detail="Build the frontend with npm run build or open the Vite dev server.")
+        return FileResponse(page, headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/v1/config")
+    def configuration(http_request: Request) -> dict[str, bool]:
+        return {"gemini_configured": http_request.app.state.scout is not None}
+
+    @app.get("/api/v1/runs")
+    def recent_runs(limit: Annotated[int, Query(ge=1, le=50)] = 12) -> list[RunView]:
+        return store.recent_runs(limit)
+
+    @app.post("/api/v1/demo/profiles", status_code=201)
+    def create_demo_profile(settings: DemoArmySettings) -> PlayerProfile:
+        profile = settings.snapshot(store.get_profile("profile-01", 1))
+        store.save_snapshot(profile)
+        return profile
+
+    @app.post("/api/v1/demo/villages", status_code=201)
+    def create_demo_village(settings: DemoVillageSettings) -> VillageState:
+        try:
+            village = settings.snapshot(store.get_village("village-01", 1))
+        except ValueError:
+            raise HTTPException(status_code=422, detail={
+                "code": "INVALID_DEMO_VILLAGE", "message": "Choose valid training upgrades and a consistent war window.",
+            }) from None
+        store.save_snapshot(village)
+        return village
 
     @app.exception_handler(RecordNotFound)
     def not_found(_: Request, exc: RecordNotFound) -> JSONResponse:
@@ -71,8 +116,24 @@ def create_app(database_path: Path | None = None) -> FastAPI:
         return {"status": "ok"}
 
     @app.post("/api/v1/simulations", status_code=201)
-    def create_simulation(http_request: Request) -> SimulationView:
-        return http_request.app.state.simulations.create()
+    def create_simulation(
+        http_request: Request, scenario: Literal["low-hero-health", "sustained-pressure"] = "low-hero-health",
+        policy_run_id: str | None = None,
+    ) -> SimulationView:
+        policy = None
+        if policy_run_id:
+            result = store.get_run(policy_run_id).result
+            if not isinstance(result, BattleResult) or result.contingency is None:
+                raise HTTPException(status_code=422, detail={
+                    "code": "POLICY_UNAVAILABLE", "message": "Choose an approved battle run with a demo hero policy.",
+                })
+            policy = result.contingency
+        return http_request.app.state.simulations.create(scenario, policy)
+
+    @app.delete("/api/v1/simulations/{simulation_id}", status_code=204)
+    def stop_simulation(simulation_id: str, http_request: Request) -> Response:
+        http_request.app.state.simulations.remove(simulation_id)
+        return Response(status_code=204)
 
     @app.get("/api/v1/simulations/{simulation_id}")
     def get_simulation(simulation_id: str, http_request: Request) -> SimulationView:
@@ -84,15 +145,21 @@ def create_app(database_path: Path | None = None) -> FastAPI:
     @app.post("/api/v1/simulations/{simulation_id}/step")
     def step_simulation(simulation_id: str, step: SimulationStep, http_request: Request) -> SimulationView:
         try:
-            return http_request.app.state.simulations.step(simulation_id, step.expected_version)
+            return http_request.app.state.simulations.step(
+                simulation_id, step.expected_version, step.auto_decide, step.inject_damage, step.cast_spell,
+            )
         except KeyError:
             raise RecordNotFound(simulation_id) from None
         except StaleSimulation as exc:
             raise HTTPException(status_code=409, detail={
                 "code": "STALE_SIMULATION", "current_version": exc.current_version,
             }) from None
+        except SpellUnavailable:
+            raise HTTPException(status_code=409, detail={
+                "code": "SPELL_UNAVAILABLE", "message": "The simulation spell has already been spent.",
+            }) from None
         except SimulationFinished:
-            raise HTTPException(status_code=409, detail={"code": "SIMULATION_FINISHED"}) from None
+            raise HTTPException(status_code=409, detail={"code": "SIMULATION_FINISHED", "message": "Reset to start another session."}) from None
 
     @app.get("/api/v1/profiles/{snapshot_id}")
     def get_profile(snapshot_id: str, version: Annotated[int | None, Query(ge=1)] = None) -> PlayerProfile:
@@ -157,7 +224,8 @@ def create_app(database_path: Path | None = None) -> FastAPI:
         check_screenshot(screenshot)
         created = store.create_run(request, fixture.catalog.version)
         tasks.add_task(run_battle, store, created.run_id, fixture,
-                       partial(scout.inspect, screenshot.content, screenshot.media_type))
+                       partial(scout.inspect, screenshot.content, screenshot.media_type),
+                       scout.propose if request.strategy == "gemini" else None)
         return created
 
     @app.get("/api/v1/runs/{run_id}")
