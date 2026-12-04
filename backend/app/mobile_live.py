@@ -139,21 +139,31 @@ class LiveCoach:
                         continue
                     entry = self.resources.live_tokens(self.model, self.frame_tokens + (self.turn_tokens if prompt else 0), metrics.budget)
                     reservations.append(entry)
-                    async with asyncio.timeout(2):
-                        await session.send_realtime_input(video=types.Blob(data=jpeg, mime_type="image/jpeg"))
+                    # Keep the image and prompt in one ordered turn on 3.8 Live.
+                    paired_turn = prompt and self.model.removeprefix("models/").startswith("gemini-3.8-live")
+                    if not paired_turn:
+                        async with asyncio.timeout(2):
+                            await session.send_realtime_input(video=types.Blob(data=jpeg, mime_type="image/jpeg"))
                     sampler.sent(frame, now)
                     metrics.transmitted += 1
                     metrics.sent_at.append(monotonic())
                     ledger.estimated += self.frame_tokens
                     ledger.estimated_visual += self.frame_tokens
-                    if prompt and monotonic() - frame.at <= 3:
+                    if prompt and (paired_turn or monotonic() - frame.at <= 3):
                         pending = frame.at
                         in_turn = reservations[:]
                         reservations.clear()
                         receipt = None
                         last_prompt = now
                         async with asyncio.timeout(2):
-                            await session.send_realtime_input(text="Give one short callout for the current battle frame if warranted.")
+                            cue = "Give one short callout for the current battle frame if warranted."
+                            if paired_turn:
+                                parts = [types.Part.from_bytes(data=jpeg, mime_type="image/jpeg"), types.Part(text=cue)]
+                                await session.send_client_content(
+                                    turns=types.Content(role="user", parts=parts), turn_complete=True,
+                                )
+                            else:
+                                await session.send_realtime_input(text=cue)
                 await asyncio.sleep(.05)
             if mirror.stop.is_set():
                 await emit({"type": "status", "phase": "DISCONNECTED", "message": "Android video disconnected."})

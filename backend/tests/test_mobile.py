@@ -298,6 +298,20 @@ class LiveAdapterTests(IsolatedAsyncioTestCase):
         self.assertFalse(mirror.stop.is_set())
 
     async def test_samples_one_frame_and_relays_the_models_turn(self):
+        sent = await self._check_coaching_turn("test-live")
+        self.assertEqual([list(message) for message in sent], [["video"], ["text"]])
+        self.assertEqual(sent[0]["video"].mime_type, "image/jpeg")
+
+    async def test_gemini_38_sends_the_image_and_prompt_in_one_turn(self):
+        sent = await self._check_coaching_turn("models/gemini-3.8-live")
+        self.assertEqual(len(sent), 1)
+        self.assertTrue(sent[0]["turn_complete"])
+        image, prompt = sent[0]["turns"].parts
+        self.assertEqual(image.inline_data.mime_type, "image/jpeg")
+        self.assertTrue(image.inline_data.data)
+        self.assertIn("current battle frame", prompt.text)
+
+    async def _check_coaching_turn(self, model):
         mirror = MirrorSession(AndroidMirror(CaptureSettings()), "test-serial")
         mirror.frames.publish(artificial_frame())
         mirror.frames.label("BATTLE_ACTIVE")
@@ -311,14 +325,22 @@ class LiveAdapterTests(IsolatedAsyncioTestCase):
             async def send_realtime_input(self, **modalities):
                 sent.append(modalities)
                 if "text" in modalities:
-                    turn = SimpleNamespace(parts=[SimpleNamespace(inline_data=SimpleNamespace(
-                        data=b"\x01\x00", mime_type="audio/pcm;rate=24000"))])
-                    content = SimpleNamespace(
-                        interrupted=False, model_turn=turn, output_transcription=SimpleNamespace(text="Use the opening."), turn_complete=True,
-                    )
-                    usage = SimpleNamespace(prompt_token_count=80, response_token_count=20, total_token_count=100)
-                    await responses.put(SimpleNamespace(server_content=None, usage_metadata=usage))
-                    await responses.put(SimpleNamespace(server_content=content, usage_metadata=usage))
+                    await self.respond()
+
+            async def send_client_content(self, **turn):
+                sent.append(turn)
+                await self.respond()
+
+            async def respond(self):
+                turn = SimpleNamespace(parts=[SimpleNamespace(inline_data=SimpleNamespace(
+                    data=b"\x01\x00", mime_type="audio/pcm;rate=24000"))])
+                content = SimpleNamespace(
+                    interrupted=False, model_turn=turn, output_transcription=SimpleNamespace(text="Use the opening."),
+                    turn_complete=True,
+                )
+                usage = SimpleNamespace(prompt_token_count=80, response_token_count=20, total_token_count=100)
+                await responses.put(SimpleNamespace(server_content=None, usage_metadata=usage))
+                await responses.put(SimpleNamespace(server_content=content, usage_metadata=usage))
 
             async def receive(self):
                 yield await responses.get()
@@ -331,14 +353,13 @@ class LiveAdapterTests(IsolatedAsyncioTestCase):
         async def playback(data):
             audio.append(data)
 
-        coach = LiveCoach("test-key", "test-live")
+        coach = LiveCoach("test-key", model)
         metrics = LiveMetrics(coach, Budget())
         await asyncio.wait_for(coach._exchange(Session(), mirror, emit, playback, metrics), timeout=3)
         self.assertEqual(metrics.ledger.turns, 1)
         self.assertEqual(metrics.transmitted, 1)
         self.assertEqual(metrics.ledger.actual["total"], 100)
         self.assertEqual(metrics.budget.used, 100)
-        self.assertEqual([list(message) for message in sent], [["video"], ["text"]])
-        self.assertEqual(sent[0]["video"].mime_type, "image/jpeg")
         self.assertEqual(next(message for message in transcript if message["type"] == "caption")["text"], "Use the opening.")
         self.assertEqual(audio, [b"\x01\x00"])
+        return sent
