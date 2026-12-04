@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -12,6 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import TypeAdapter
 
+from .ai_resources import ResourceManager
 from .agents.battle import run_battle
 from .agents.battle_fixture import BATTLE_FIXTURE_ID, BattleFixture, load_battle_fixture
 from .agents.gemini import GeminiScout
@@ -61,12 +63,16 @@ def create_app(database_path: Path | None = None) -> FastAPI:
         application.state.simulations = SimulationStore(load_fixture_simulation())
         key = setting("GEMINI_API_KEY") or setting("GOOGLE_API_KEY")
         model = setting("GEMINI_MODEL")
-        application.state.scout = GeminiScout(key, model) if key and model else None
+        resources = ResourceManager(json.loads(setting("GEMINI_MODEL_LIMITS", "{}")),
+                                    int(setting("GEMINI_REST_SLOTS", "2")), int(setting("GEMINI_LIVE_SLOTS", "1")))
+        application.state.scout = GeminiScout(key, model, resources) if key and model else None
         live_model = setting("GEMINI_LIVE_MODEL")
         sampling = SamplingSettings(*(float(setting(name, default)) for name, default in (
             ("LIVE_DUPLICATE_THRESHOLD", "1"), ("LIVE_NORMAL_THRESHOLD", "4"), ("LIVE_HIGH_THRESHOLD", "12"),
         )))
-        application.state.live_coach = LiveCoach(key, live_model, sampling) if key and live_model else None
+        application.state.live_coach = LiveCoach(key, live_model, sampling, resources,
+            int(setting("LIVE_BATTLE_TOKEN_BUDGET", "0")), int(setting("LIVE_FRAME_TOKEN_ESTIMATE", "256")),
+            int(setting("LIVE_TURN_TOKEN_RESERVE", "256"))) if key and live_model else None
         application.state.mobile = AndroidMirror(CaptureSettings(
             adb=setting("ADB_PATH", "adb"), server=setting("SCRCPY_SERVER"),
             server_version=setting("SCRCPY_VERSION"), tesseract=setting("TESSERACT_PATH", "tesseract"),

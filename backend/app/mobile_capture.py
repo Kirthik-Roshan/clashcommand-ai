@@ -279,6 +279,7 @@ class MirrorSession:
         self.capture_lock = Lock()
         self.error: str | None = None
         self.coaching = False
+        self.live_budget = None
         self.last_viewed = monotonic()
         self.ocr = shutil.which(mirror.settings.tesseract) is not None
         self.worker = Thread(target=self._run, daemon=True, name="scrcpy-video")

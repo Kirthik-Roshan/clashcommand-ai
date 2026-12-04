@@ -96,6 +96,8 @@ class GeminiWorkflowTests(unittest.TestCase):
             (None, "INVALID_MODEL_OUTPUT"),
         ):
             with self.subTest(code=code):
+                from backend.app.ai_resources import ResourceManager
+                self.client.app.state.scout.resources = ResourceManager()
                 self.provider.side_effect = failure
                 self.provider.return_value = SimpleNamespace(text="private details")
                 run, events = self.read_run(self.upload())

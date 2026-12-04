@@ -4,10 +4,12 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from time import monotonic
+from random import uniform
 
 from google import genai
 from google.genai import types
 
+from .ai_resources import Budget, ResourceDenied, ResourceManager, provider_quota
 from .contracts.runs import AttackPlan
 from .mobile_capture import MirrorSession
 from .live_sampling import FrameSampler, SamplingSettings
@@ -22,15 +24,32 @@ COACH_INSTRUCTIONS = (
 
 
 class LiveCoach:
-    def __init__(self, api_key: str, model: str, sampling: SamplingSettings = SamplingSettings()):
+    def __init__(self, api_key: str, model: str, sampling: SamplingSettings = SamplingSettings(),
+                 resources: ResourceManager | None = None, budget=0, frame_tokens=256, turn_tokens=256):
         self.key = api_key
         self.model = model
         self.sampling = sampling
+        self.resources = resources or ResourceManager()
+        self.budget = budget
+        self.frame_tokens = frame_tokens
+        self.turn_tokens = turn_tokens
 
     async def run(
         self, mirror: MirrorSession, plan: AttackPlan | None,
         emit: Callable[[dict], Awaitable[None]], audio: Callable[[bytes], Awaitable[None]],
     ) -> None:
+        if mirror.live_budget is None:
+            mirror.live_budget = Budget(self.budget)
+        try:
+            with self.resources.admit("live", self.model, critical=True):
+                await self._run(mirror, plan, emit, audio)
+        except ResourceDenied as exc:
+            await emit({"type": "status", "phase": "LOCAL_ONLY", "message": str(exc)})
+        except Exception as exc:
+            self.resources.provider_failure("live", self.model, provider_quota(exc))
+            await emit({"type": "status", "phase": "LOCAL_ONLY", "message": "Gemini Live is unavailable. USB mirroring continues."})
+
+    async def _run(self, mirror, plan, emit, audio):
         context = COACH_INSTRUCTIONS
         if plan is not None:
             context += "\nThe player's saved scouting plan is advisory and may no longer match the battle: "
@@ -42,12 +61,21 @@ class LiveCoach:
             output_audio_transcription=types.AudioTranscriptionConfig(),
         )
         async with client.aio as session_client, AsyncExitStack() as stack:
-            async with asyncio.timeout(12):
-                session = await stack.enter_async_context(session_client.live.connect(model=self.model, config=config))
+            for attempt in range(3):
+                try:
+                    with self.resources.admit("live-connect", self.model, critical=True):
+                        async with asyncio.timeout(3):
+                            session = await stack.enter_async_context(session_client.live.connect(model=self.model, config=config))
+                    break
+                except (OSError, TimeoutError):
+                    if attempt == 2:
+                        raise
+                    await asyncio.sleep(.25 * (2 ** attempt) * uniform(.75, 1.25))
             await emit({"type": "status", "phase": "BATTLE_ACTIVE", "message": "Gemini Live connected."})
             await self._exchange(session, mirror, emit, audio)
 
     async def _exchange(self, session, mirror: MirrorSession, emit, audio) -> None:
+        budget = mirror.live_budget if mirror.live_budget is not None else Budget(self.budget)
         pending: float | None = None
         sampler = FrameSampler(self.sampling)
         last_prompt = -10.0
@@ -67,13 +95,14 @@ class LiveCoach:
                     await asyncio.sleep(.05)
                     continue
                 if pending is not None and now - pending >= 16:
-                    await emit({"type": "error", "message": "The live model did not complete its turn."})
-                    return
+                    raise TimeoutError("Live turn expired.")
                 if frame and sampler.ready(frame, now):
+                    prompt = pending is None and now - last_prompt >= 4
+                    self.resources.live_tokens(self.model, self.frame_tokens + (self.turn_tokens if prompt else 0), budget)
                     jpeg = await asyncio.to_thread(frame.jpeg, 75, 768)
                     await session.send_realtime_input(video=types.Blob(data=jpeg, mime_type="image/jpeg"))
                     sampler.sent(frame, now)
-                    if pending is None and now - last_prompt >= 4:
+                    if prompt:
                         pending = frame.at
                         last_prompt = now
                         await session.send_realtime_input(text="Give one short callout for the current battle frame if warranted.")
@@ -105,6 +134,7 @@ class LiveCoach:
                         await emit({"type": "turn_complete"})
                         pending = None
                         started = False
+                        self.resources.success("live", self.model)
 
         tasks = [asyncio.create_task(send_frames()), asyncio.create_task(receive_callouts())]
         try:

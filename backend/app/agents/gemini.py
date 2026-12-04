@@ -1,7 +1,8 @@
 from collections import Counter
 import json
 from datetime import datetime, timezone
-from threading import Lock
+from random import uniform
+from time import monotonic, sleep
 from typing import Literal
 
 from google import genai
@@ -9,6 +10,7 @@ from google.genai import errors, types
 from httpx import RequestError, TimeoutException
 from pydantic import Field, ValidationError
 
+from ..ai_resources import ResourceDenied, ResourceManager, provider_quota
 from ..contracts.game import BuildingObservation, Confidence, Contract, Identifier, PlayerProfile, Point, Version
 from ..contracts.runs import AttackPlan, BattleInventory, Callout, TacticalOrder, ValidationResult
 from ..game.catalog import MIN_VISIBLE_CONFIDENCE
@@ -59,20 +61,44 @@ class GeminiScoutError(RuntimeError):
 
 
 class GeminiScout:
-    def __init__(self, api_key: str, model: str):
+    def __init__(self, api_key: str, model: str, resources: ResourceManager | None = None):
         self._api_key = api_key
         self._model = model
-        self._lock = Lock()
+        self.resources = resources or ResourceManager()
 
     def _generate[T: Contract](self, contents: list, schema: type[T]) -> T:
+        deadline = monotonic() + 16
+        for attempt in range(3):
+            try:
+                return self._request(contents, schema, deadline)
+            except (errors.APIError, RequestError, TimeoutError) as exc:
+                quota = provider_quota(exc)
+                retryable = isinstance(exc, RequestError) or getattr(exc, "code", None) in {408, 500, 502, 503, 504}
+                if quota or retryable:
+                    self.resources.provider_failure("rest", self._model, quota)
+                if quota:
+                    raise GeminiScoutError("MODEL_RATE_LIMITED", "Gemini quota exceeded. Local tools remain available.") from None
+                delay = .25 * (2 ** attempt) * uniform(0.75, 1.25)
+                if not retryable or attempt == 2 or monotonic() + delay + .1 >= deadline:
+                    code = getattr(exc, "code", None)
+                    if code in {401, 403, 404}:
+                        raise GeminiScoutError("MODEL_UNAVAILABLE", "Check Gemini model and credentials.") from None
+                    if isinstance(exc, (TimeoutException, TimeoutError)) or code in {408, 504}:
+                        raise GeminiScoutError("MODEL_TIMEOUT", "Gemini did not respond before the deadline.") from None
+                    raise GeminiScoutError("MODEL_FAILED", "Gemini could not complete the request.") from None
+                sleep(delay)
+
+    def _request[T: Contract](self, contents: list, schema: type[T], deadline: float) -> T:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError()
         http_options = types.HttpOptions(
-            timeout=16_000,
-            retry_options=types.HttpRetryOptions(attempts=2, initial_delay=0.4, max_delay=1, http_status_codes=[502, 503]),
+            timeout=max(1, int(remaining * 1000)), retry_options=types.HttpRetryOptions(attempts=1),
         )
-        if not self._lock.acquire(timeout=5):
-            raise GeminiScoutError("MODEL_BUSY", "A Gemini request is already in progress. Try again shortly.")
+        estimated = 4096 + sum((len(part) + 3) // 4 if isinstance(part, str) else 1024 for part in contents)
         try:
-            with genai.Client(api_key=self._api_key, http_options=http_options) as client:
+            with self.resources.admit("rest", self._model, estimated, critical=schema is ScoutResponse), \
+                 genai.Client(api_key=self._api_key, http_options=http_options) as client:
                 response = client.models.generate_content(
                     model=self._model,
                     contents=contents,
@@ -81,23 +107,12 @@ class GeminiScout:
                         max_output_tokens=4096, temperature=0,
                     ),
                 )
+                self.resources.success("rest", self._model)
                 return schema.model_validate_json(response.text or "")
-        except (TimeoutException, TimeoutError):
-            raise GeminiScoutError("MODEL_TIMEOUT", "Gemini did not respond before the deadline.") from None
-        except errors.APIError as exc:
-            if exc.code == 429:
-                raise GeminiScoutError("MODEL_RATE_LIMITED", "Gemini quota exceeded. Try a new run later.") from None
-            if exc.code in {401, 403, 404}:
-                raise GeminiScoutError("MODEL_UNAVAILABLE", "Check Gemini credentials and access to the configured model.") from None
-            if exc.code in {408, 504}:
-                raise GeminiScoutError("MODEL_TIMEOUT", "Gemini did not respond before the deadline.") from None
-            raise GeminiScoutError("MODEL_FAILED", "Gemini could not complete the request. Try again or check the Gemini configuration.") from None
-        except RequestError:
-            raise GeminiScoutError("MODEL_UNREACHABLE", "Gemini could not be reached. Check the network and try again.") from None
+        except ResourceDenied as exc:
+            raise GeminiScoutError("MODEL_RATE_LIMITED", str(exc)) from None
         except ValidationError:
             raise GeminiScoutError("INVALID_MODEL_OUTPUT", "Gemini returned an invalid response. Try a new run.") from None
-        finally:
-            self._lock.release()
 
     def inspect(self, image: bytes, media_type: str) -> list[BuildingObservation]:
         result = self._generate([SCOUT_PROMPT, types.Part.from_bytes(data=image, mime_type=media_type)], ScoutResponse)
