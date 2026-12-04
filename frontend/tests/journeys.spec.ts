@@ -3,100 +3,142 @@ import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const captures = resolve(import.meta.dirname, '..', '..', '.local', 'screenshots');
+const replay = resolve(import.meta.dirname, 'fixtures', 'recorded-frame-change.mp4');
 mkdirSync(captures, { recursive: true });
 
-test('guided demo shows real strategy correction, tactical reaction, and village conflict', async ({ page }) => {
+const tiny = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aQ4sAAAAASUVORK5CYII=', 'base64');
+const mockResult = {
+  run: { run_id: 'test-scout', kind: 'battle', mode: 'gemini', status: 'approved',
+    input: { id: 'profile-01', version: 1, catalog_version: 'declared-inventory-v1' }, error: null,
+    result: { kind: 'battle', advisory: true, observations: [], plan: { army: {}, spells: {}, hero_ids: [],
+      entry: { x: .2, y: .83 }, callouts: [], orders: [
+        { kind: 'deploy', position: { x: .37, y: .57 }, after_seconds: 5, unit: null, quantity: null, cue: 'Deploy on the open flank.' },
+        { kind: 'spell', position: { x: .56, y: .46 }, after_seconds: 24, unit: null, quantity: null, cue: 'Commit a spell when the group reaches the core.' },
+      ] } } },
+  panel_events: [], activity: { next_after: 0, events: [] },
+};
+
+test('War Room opens directly with one scout field and one live field at desktop and phone widths', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  page.on('response', (response) => { if (response.status() >= 400) errors.push(response.url()); });
   await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'War Room', level: 1 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Scout Board' })).toHaveCount(1);
+  await expect(page.getByRole('heading', { name: 'Live Battle' })).toHaveCount(1);
+  await expect(page.getByText('Siege of Ember Pass')).toHaveCount(0);
   await expect(page.getByText('API connected')).toBeVisible();
-  await page.screenshot({ path: resolve(captures, 'command-center.png') });
-  await page.getByRole('button', { name: 'Start guided demo' }).click();
-  await expect(page.getByText('11 slots requested. The player snapshot allows 10.')).toBeVisible();
-  await expect(page.getByText('Attempt 2 · Passed')).toBeVisible();
-  await expect(page.getByText('10 × Demo Troop')).toBeVisible();
-  await expect(page.getByText('Chief Reviewer approved', { exact: false })).toBeVisible();
-  const map = page.locator('.map-frame');
-  const marker = page.getByRole('button', { name: 'Observation 1: Demo Defense' });
-  const assertMarker = async () => {
-    const mapBounds = (await map.boundingBox())!;
-    const markerBounds = (await marker.boundingBox())!;
-    expect((markerBounds.x + markerBounds.width / 2 - mapBounds.x) / mapBounds.width).toBeCloseTo(.72, 2);
-    expect((markerBounds.y + markerBounds.height / 2 - mapBounds.y) / mapBounds.height).toBeCloseTo(.35, 2);
-  };
-  await assertMarker();
-  await marker.click();
-  await expect(page.getByText('Demo Defense · 90% reported confidence', { exact: false })).toBeVisible();
-  await page.screenshot({ path: resolve(captures, 'war-room.png'), fullPage: true });
+  await page.screenshot({ path: resolve(captures, 'war-room-field-manual.png'), fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
-  await assertMarker();
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
-  await page.screenshot({ path: resolve(captures, 'war-room-mobile.png'), fullPage: true });
-  await page.setViewportSize({ width: 1440, height: 960 });
-  await page.getByRole('button', { name: 'Open Simulation Lab' }).click();
-  await page.getByRole('button', { name: 'Advance 5s' }).click();
-  await expect(page.getByText('Hero ability activated. Recovered to 80% HP.')).toBeVisible();
-  await expect(page.getByText('Spent', { exact: true })).toBeVisible();
-  await expect(page.locator('.stats').getByText(/\d+\.\d+ ms/)).toBeVisible();
-  await page.screenshot({ path: resolve(captures, 'simulation-lab.png'), fullPage: true });
-  await page.getByRole('button', { name: 'Advance 5s' }).click();
-  await expect(page.getByText('20s remaining')).toBeVisible();
-  await expect(page.getByText('Hero ability activated. Recovered to 80% HP.')).toHaveCount(1);
-  await page.getByRole('button', { name: 'Open Village Planner' }).click();
-  await expect(page.getByText('Hero needed during war')).toBeVisible();
-  await expect(page.getByText('Attempt 2 · Passed')).toBeVisible();
-  await page.screenshot({ path: resolve(captures, 'village-planner.png'), fullPage: true });
-  await page.getByRole('button', { name: 'Open Agent Command' }).click();
-  await expect(page.getByText('WAR_HERO_UNAVAILABLE', { exact: false }).first()).toBeVisible();
-  await page.getByLabel('Agent', { exact: true }).selectOption('reviewer');
-  await expect(page.locator('.timeline').getByText('Deterministic checks passed')).toBeVisible();
-  await page.screenshot({ path: resolve(captures, 'agent-command.png'), fullPage: true });
+  const scout = await page.getByRole('region', { name: 'Scout Board' }).boundingBox();
+  const live = await page.getByRole('region', { name: 'Live Battle' }).boundingBox();
+  expect(scout!.y).toBeLessThan(live!.y);
+  await page.screenshot({ path: resolve(captures, 'war-room-field-manual-mobile.png'), fullPage: true });
   expect(errors).toEqual([]);
 });
 
-test('screenshot preview and missing credentials leave the training workflow available', async ({ page }) => {
-  await page.goto('/#/attack');
-  await page.getByRole('button', { name: 'Screenshot', exact: true }).click();
-  await expect(page.getByText('Gemini setup is required', { exact: false })).toBeVisible();
-  await page.getByLabel('Base screenshot').setInputFiles({
-    name: 'test.png',
-    mimeType: 'image/png',
-    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aQ4sAAAAASUVORK5CYII=', 'base64'),
+test('screenshot upload sends advisory request and placement stays aligned on resize', async ({ page }) => {
+  await page.route('**/api/v1/config', (route) => route.fulfill({ json: { gemini_configured: true } }));
+  await page.route('**/api/v1/runs', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    expect(route.request().postData()).toContain('"strategy":"advisory"');
+    expect(route.request().postData()).toContain('Dragon');
+    await route.fulfill({ status: 202, json: { run_id: 'test-scout' } });
   });
+  await page.route('**/api/v1/runs/test-scout/dashboard*', (route) => route.fulfill({ json: mockResult }));
+  await page.goto('/');
+  await page.getByLabel('Base screenshot').setInputFiles({ name: 'test.png', mimeType: 'image/png', buffer: tiny });
   await expect(page.getByRole('img', { name: 'Selected enemy base screenshot' })).toBeVisible();
-  const rejected = page.waitForResponse((response) => response.url().endsWith('/api/v1/runs') && response.status() === 503);
+  await page.getByText('Army and spells', { exact: true }).click();
+  await page.getByLabel('Troops on hand').fill('Dragon x 4');
   await page.getByRole('button', { name: 'Analyze screenshot' }).click();
-  await rejected;
-  await expect(page.getByRole('alert').getByText('Set GEMINI_API_KEY', { exact: false })).toBeVisible();
-  await page.getByRole('button', { name: 'Training base', exact: true }).click();
-  await page.getByRole('button', { name: 'Analyze training base' }).click();
-  await expect(page.getByText('10 × Demo Troop')).toBeVisible();
+  await expect(page.getByText('Strategy ready')).toBeVisible();
+  await expect(page.getByText('~24s in')).toBeVisible();
+
+  const map = page.locator('.scout-image');
+  const marker = page.getByRole('button', { name: 'Spell order 2' });
+  const aligned = async () => {
+    const [frame, pin] = await Promise.all([map.boundingBox(), marker.boundingBox()]);
+    expect((pin!.x + pin!.width / 2 - frame!.x) / frame!.width).toBeCloseTo(.56, 2);
+    expect((pin!.y + pin!.height / 2 - frame!.y) / frame!.height).toBeCloseTo(.46, 2);
+  };
+  await aligned();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await aligned();
+  await marker.click();
+  await expect(page.getByRole('button', { name: /Spell placement/ })).toHaveAttribute('aria-pressed', 'true');
 });
 
-test('recorded gameplay produces local observations and measured playback processing', async ({ page }) => {
+test('Android preview, confirmed automatic capture, callouts and disconnect share the War Room', async ({ page }) => {
+  let automatic = false;
+  let connected = false;
+  const state = () => ({ id: 'android-test', auto: automatic, ocr: true, error: null, phase: !connected ? 'DISCONNECTED'
+    : automatic ? 'WAITING_FOR_FULL_BASE' : 'SCOUTING', screen: 'SCOUTING', frame: 36, stable: true,
+    quality: true, duplicate: false, coverage: automatic ? 'confirmation_required' : 'unknown', width: 1280, height: 720 });
+  await page.route('**/api/v1/config', (route) => route.fulfill({ json: { gemini_configured: true } }));
+  await page.route('**/api/v1/mobile/devices', (route) => route.fulfill({
+    json: { devices: [{ serial: 'mock-android', state: 'device', name: 'Test Android' }], error: null, scout_configured: true, live_configured: true },
+  }));
+  await page.route('**/api/v1/mobile/sessions', (route) => { connected = true; return route.fulfill({ status: 201, json: state() }); });
+  await page.route('**/api/v1/mobile/sessions/android-test', (route) => {
+    if (route.request().method() === 'DELETE') { connected = false; return route.fulfill({ status: 204 }); }
+    return route.fulfill({ json: state() });
+  });
+  await page.route('**/api/v1/mobile/sessions/android-test/scouting', (route) => {
+    automatic = route.request().postDataJSON().automatic;
+    return route.fulfill({ json: state() });
+  });
+  await page.route('**/api/v1/mobile/sessions/android-test/video', (route) => route.fulfill({ contentType: 'image/png', body: tiny }));
+  await page.route('**/api/v1/mobile/sessions/android-test/capture', async (route) => {
+    const payload = route.request().postDataJSON();
+    expect(payload.confirm_coverage).toBe(true);
+    expect(payload.automatic).toBe(true);
+    expect(payload.frame).toBe(36);
+    await route.fulfill({ body: tiny, contentType: 'image/png', headers: { 'X-Clash-Run': 'test-scout' } });
+  });
+  await page.route('**/api/v1/runs/test-scout/dashboard*', (route) => route.fulfill({ json: mockResult }));
+  await page.routeWebSocket('**/api/v1/mobile/sessions/android-test/coach*', (socket) => {
+    socket.send(JSON.stringify({ type: 'status', phase: 'BATTLE_ACTIVE', message: 'Connected' }));
+    socket.send(JSON.stringify({ type: 'caption', text: 'The right flank is opening.', latency_ms: 12 }));
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Connect Android' }).click();
+  await expect(page.getByRole('img', { name: 'Live Android video' })).toBeVisible();
+  await page.getByLabel('Automatic scouting').check();
+  await expect(page.getByRole('button', { name: 'Confirm & analyze' })).toBeDisabled();
+  await page.getByLabel('Stable Scout frame found. I can see the whole enemy base.').check();
+  await page.getByRole('button', { name: 'Confirm & analyze' }).click();
+  await expect(page.getByRole('img', { name: 'Selected enemy base screenshot' })).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Recommended entry' })).toBeVisible();
+  await page.getByRole('button', { name: 'Start live coaching' }).click();
+  await expect(page.getByRole('log').getByText('The right flank is opening.')).toBeVisible();
+  await page.getByRole('button', { name: 'Disconnect' }).click();
+  await expect(page.getByRole('img', { name: 'Live Android video' })).toHaveCount(0);
+  await expect(page.getByText('Disconnected', { exact: true })).toBeVisible();
+  await expect(page.getByRole('img', { name: 'Selected enemy base screenshot' })).toHaveCount(1);
+});
+
+test('recorded playback produces local frame observations', async ({ page }) => {
   await page.goto('/#/monitor');
-  await page.getByRole('button', { name: 'Load training clip' }).click();
+  await page.getByLabel('Gameplay recording').setInputFiles(replay);
   const video = page.getByLabel('Gameplay playback');
   await expect(video).toBeVisible();
   await video.evaluate((media: HTMLVideoElement) => media.play());
   await expect(page.getByText('Samples received')).toBeVisible();
   await expect(page.getByText('Significant frame change', { exact: false }).first()).toBeVisible({ timeout: 12000 });
-  await expect(page.locator('.stats').getByText(/\d+\.\d+ ms/)).toBeVisible();
-  await page.screenshot({ path: resolve(captures, 'battle-monitor.png'), fullPage: true });
   await page.getByRole('button', { name: 'Close source' }).click();
   await expect(video).toHaveCount(0);
 });
 
-test('edited village inputs are revalidated and plans remain inspectable after reload', async ({ page }) => {
+test('village analytics and simulation still operate without a training battle entry point', async ({ page }) => {
   await page.goto('/#/village');
-  await page.getByLabel('Edit training inputs').check();
-  await page.getByLabel('War status').selectOption('none');
-  await page.getByLabel('Gold', { exact: true }).fill('400');
   await page.getByRole('button', { name: 'Plan upgrades' }).click();
-  await expect(page.locator('.schedule').getByText('Demo Hero 02')).toBeVisible();
-  await page.reload();
-  await page.getByRole('link', { name: 'Agent Command' }).click();
+  await expect(page.getByText('Hero needed during war')).toBeVisible();
+  await page.getByRole('link', { name: 'Operations Log' }).click();
   await page.getByRole('button', { name: /Village schedule/ }).first().click();
   await expect(page.locator('.timeline').getByText('Deterministic checks passed')).toBeVisible();
+  await page.getByRole('link', { name: 'Simulation' }).click();
+  await page.getByRole('button', { name: 'Start scenario' }).click();
+  await page.getByRole('button', { name: 'Advance 5s' }).click();
+  await expect(page.getByText('Hero ability activated. Recovered to 80% HP.')).toBeVisible();
 });

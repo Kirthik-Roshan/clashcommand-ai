@@ -1,175 +1,249 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import { ArrowUpRight, Crosshair, FileImage, ScanLine, ShieldCheck, Swords } from 'lucide-react';
-import { type Mode, type Plan, type Point, type PointObservation, type Profile, type Snapshot, api, getError, title } from './api';
+import { useId, useRef, useState } from 'react';
+import { ArrowDownRight, ArrowUpRight, ChevronDown, Crosshair, FileUp, Frame, Headphones, Radio, ScanLine, ShieldCheck, Smartphone, Swords, Unplug, Volume2, VolumeX, WandSparkles } from 'lucide-react';
+import { type PointObservation, type Plan, type Snapshot, getError, title } from './api';
+import { type Inventory, mirrorUrl, useAndroid, useLiveCoach } from './android';
 import { Badge, Empty, ErrorNote, Panel, ReviewList, RunBadge } from './ui';
 
-export type BattleInput = { mode: Mode; file?: File; cloudStrategy?: boolean; profile?: Profile };
+export type ScoutSource = { file: Blob; url: string; label: string; type: 'upload' | 'android' };
+type Mobile = ReturnType<typeof useAndroid>;
 
-export function Blueprint({ image, observations, plan, alternate, imageError }: {
-  image?: string; observations: PointObservation[]; plan?: Plan; alternate?: Point | null; imageError: () => void;
-}) {
-  const [selected, setSelected] = useState<string>();
-  const visible = observations.filter(({ position }) => position !== null);
-  const active = visible.find(({ id }) => selected === id);
-  const deploy = plan?.callouts.find(({ kind, position }) => kind === 'deploy' && position)?.position;
-  return <>
-    <div className="map-frame">
-      {image ? <img src={image} onError={imageError} alt="Selected enemy base screenshot"/> : <svg width="900" height="460" viewBox="0 0 900 460" className="terrain" role="img" aria-label="Map of the synthetic Ember Pass base">
-        <defs>
-          <pattern id="field-grid" width="30" height="30" patternUnits="userSpaceOnUse"><path d="M30 0H0V30" fill="none" stroke="#536448" strokeOpacity=".68"/></pattern>
-          <pattern id="wall-grid" width="10" height="10" patternUnits="userSpaceOnUse"><path d="M0 0H10V10" fill="none" stroke="#4d5445" strokeWidth="2"/></pattern>
-          <radialGradient id="field-light"><stop stopColor="#485437"/><stop offset="1" stopColor="#222f25"/></radialGradient>
-        </defs>
-        <path fill="url(#field-light)" d="M0 0H900V460H0Z"/><path fill="url(#field-grid)" d="M0 0H900V460H0Z"/>
-        <g fill="#20291e" stroke="#6d795a" strokeWidth="9"><path d="M230 52H677V375H230Z M330 110H580V320H330Z M400 164H507V264H400Z"/><path d="M230 220H330M580 220H677"/></g>
-        <g fill="url(#wall-grid)" opacity=".3"><path d="M230 52H677V375H230Z"/></g>
-        {[[268,87],[631,87],[268,332],[631,332],[373,142],[544,142],[373,294],[544,294],[648,161],[301,264]].map(([x,y],index) =>
-          <g key={x + '-' + y} transform={`translate(${x},${y})`}><rect x="-19" y="-16" width="38" height="32" rx="3" fill="#171d17" stroke="#8d8468"/>
-            <rect x="-12" y="-10" width="24" height="20" rx="2" fill={index % 2 ? '#7e694a' : '#5d5441'}/><path d="M-10 -8H10M-10 8H10" stroke="#b09868" opacity=".8"/></g>
-        )}
-        <path d="M424 244V186L454 166L482 186V244Z" fill="#766143" stroke="#c29d64" strokeWidth="3"/><path d="M439 244V219H467V244" fill="#2a2c21"/>
-        <g fill="#4b5d3c" opacity=".7">{[[67,96],[110,110],[93,53],[795,340],[820,365],[848,324],[752,68],[782,80],[112,379],[81,394]].map(([x,y]) => <circle key={x} cx={x} cy={y} r="25"/>)}</g>
-      </svg>}
-      <div className="map-layer">
-        {plan && deploy && <svg aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none">
-          <line x1={plan.entry.x * 100} y1={plan.entry.y * 100} x2={deploy.x * 100} y2={deploy.y * 100} stroke="#e1b66d" strokeWidth="2" vectorEffect="non-scaling-stroke" strokeDasharray="5 5"/>
-        </svg>}
-        {visible.map((item, index) => item.position && <button key={item.id} type="button"
-          aria-label={`Observation ${index + 1}: ${item.building_id ? title(item.building_id) : 'Uncertain structure'}`}
-          aria-pressed={selected === item.id} className={`map-marker ${item.building_id ? 'observation' : 'uncertain'}`}
-          style={{ left: (item.position.x * 100) + '%', top: (item.position.y * 100) + '%' }}
-          onClick={() => setSelected(selected === item.id ? undefined : item.id)}>{index + 1}</button>)}
-        {plan && <span className="map-marker entry" title="Recommended entry"
-          style={{ left: (plan.entry.x * 100) + '%', top: (plan.entry.y * 100) + '%' }}><ArrowUpRight size={17}/></span>}
-        {alternate && <span className="map-marker alternate" title="Alternate training entry"
-          style={{ left: (alternate.x * 100) + '%', top: (alternate.y * 100) + '%' }}><ArrowUpRight size={15}/></span>}
-      </div>
-      <span className="map-label">{image ? 'PLAYER SCREENSHOT' : 'EMBER PASS · TRAINING MAP'}</span>
-    </div>
-    {active && <p className="map-detail" role="status">{active.building_id ? title(active.building_id) : 'Uncertain structure'} · {Math.round(active.confidence * 100)}% reported confidence · {title(active.source)}</p>}
-    <div className="legend"><span className="blue">● Observation candidate</span><span className="purple">◌ Uncertain</span><span className="gold">◆ Proposed entry</span>{alternate && <span className="success">◈ Alternate entry</span>}</div>
-  </>;
+const stateLabels: Record<string, string> = {
+  DISCONNECTED: 'Disconnected', CONNECTED: 'Waiting for video', UNKNOWN_SCREEN: 'Screen unconfirmed',
+  HOME_VILLAGE: 'Home village', WAR_MAP: 'War map', SCOUTING: 'Scouting',
+  WAITING_FOR_STABLE_FRAME: 'Waiting for stable frame', WAITING_FOR_FULL_BASE: 'Confirm full base',
+  BASE_CAPTURED: 'Base captured', ANALYZING: 'Scout agents analyzing', STRATEGY_READY: 'Strategy ready',
+  BATTLE_ACTIVE: 'Battle active', BATTLE_COMPLETE: 'Battle complete',
+};
+
+function parseInventory(value: string): Record<string, number> {
+  const items: Record<string, number> = Object.create(null);
+  for (const entry of value.split(/[,\n]/).map((part) => part.trim()).filter(Boolean)) {
+    const match = /^([A-Za-z0-9][A-Za-z0-9 .'-]{0,44})\s*[×x:]\s*(\d+)$/i.exec(entry);
+    if (!match || Number(match[2]) < 1 || Number(match[2]) > 350) throw new Error('Enter a name and count, for example Dragon × 8.');
+    const name = match[1].trim();
+    if (Object.hasOwn(items, name)) throw new Error('List each troop or spell only once.');
+    items[name] = Number(match[2]);
+  }
+  return items;
 }
 
-export function WarRoom({ snapshot, run, image, configured, busy, retry, locked, lastMode, navigate }: {
-  snapshot?: Snapshot; run: (input: BattleInput) => Promise<void>; image?: string;
-  configured: boolean | null; busy: boolean; retry?: () => void; locked: boolean; lastMode?: Mode;
-  navigate: () => void;
+export function WarRoom({
+  source, snapshot, mobile, onImage, onAnalyze, onCaptured, busy, configured, retry, openLog,
+}: {
+  source?: ScoutSource; snapshot?: Snapshot; mobile: Mobile; busy: boolean; configured: boolean | null;
+  onImage: (file: Blob, name: string, source: ScoutSource['type']) => void;
+  onAnalyze: (file: Blob, inventory: Inventory) => Promise<void>;
+  onCaptured: (file: Blob, runId?: string) => Promise<void>;
+  retry?: () => void; openLog: () => void;
 }) {
-  const [mode, setMode] = useState<Mode>(lastMode ?? 'fixture');
-  const [file, setFile] = useState<File>();
-  const [preview, setPreview] = useState<string>();
+  const [troops, setTroops] = useState('');
+  const [spells, setSpells] = useState('');
+  const [selected, setSelected] = useState<number>();
+  const [device, setDevice] = useState('');
   const [error, setError] = useState('');
-  const [capacity, setCapacity] = useState(10);
-  const [spellCapacity, setSpellCapacity] = useState(2);
-  const [unlock, setUnlock] = useState(true);
-  const [hero, setHero] = useState(true);
-  const [cloud, setCloud] = useState(false);
-  const [custom, setCustom] = useState(false);
-  const [creating, setCreating] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [working, setWorking] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const region = useId();
+  const live = useLiveCoach(mobile.session);
+  const [showDefenses, setShowDefenses] = useState(false);
 
-  useEffect(() => {
-    if (!file) { setPreview(undefined); return; }
-    const url = URL.createObjectURL(file);
-    setPreview(url);
-    return () => URL.revokeObjectURL(url);
-  }, [file]);
-  useEffect(() => { if (lastMode) setMode(lastMode); }, [lastMode]);
+  const session = mobile.session;
+  const online = session && session.phase !== 'DISCONNECTED';
+  const liveFrame = online && session.frame !== null;
+  const result = snapshot?.run.result?.kind === 'battle' ? snapshot.run.result : undefined;
+  const observations = result?.observations ?? snapshot?.panels.find(({ kind }) => kind === 'observations_recorded')?.data.observations ?? [];
+  const approved = result?.plan;
+  const phase = live.phase || (live.status === 'active' ? 'BATTLE_ACTIVE' : session?.phase ?? 'DISCONNECTED');
+  const scoutPhase = busy ? 'ANALYZING' : approved ? 'STRATEGY_READY' : source ? 'BASE_CAPTURED' : session?.phase ?? 'DISCONNECTED';
+  const automaticCandidate = Boolean(session?.auto && session.coverage === 'confirmation_required');
+  const authorized = mobile.devices.filter(({ state }) => state === 'device');
+  const preferredDevice = authorized.find(({ serial }) => serial === device) ?? authorized[0];
+  const controlBusy = busy || working;
 
-  const [submittedFile, setSubmittedFile] = useState<File>();
-  const match = snapshot?.run.mode === mode && (mode === 'fixture' || !file || file === submittedFile);
-  const active = match ? snapshot : undefined;
-  const result = active?.run.result?.kind === 'battle' ? active.run.result : undefined;
-  const observations = result?.observations ?? active?.panels.find(({ kind }) => kind === 'observations_recorded')?.data.observations ?? [];
-  const img = mode === 'gemini' ? preview || image : undefined;
-  const awaitingHistoricalImage = mode === 'gemini' && active && !img;
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
+  const inventory = () => ({ troops: parseInventory(troops), spells: parseInventory(spells) });
+
+  async function submit(task: () => Promise<void>) {
+    setError(''); setWorking(true); setSelected(undefined);
+    try { await task(); }
+    catch (failure) { setError(getError(failure)); }
+    finally { setWorking(false); }
+  }
+
+  function capture(reanalyze = false) {
+    if (!confirm) { setError('Confirm that the whole base is visible before capturing.'); return; }
+    void submit(async () => {
+      const frame = await mobile.capture(inventory(), { automatic: automaticCandidate, reanalyze, analyze: configured === true });
+      setConfirm(false);
+      await onCaptured(frame.file, frame.runId);
+    });
+  }
+
+  const upload = (file?: File) => {
+    if (!file) return;
     setError('');
-    if (mode === 'gemini' && !file) { setError('Choose a PNG or JPEG screenshot.'); return; }
-    setCreating(true);
-    try {
-      const profile = custom ? await api<Profile>('/demo/profiles', 'POST', {
-        troop_capacity: capacity, spell_capacity: spellCapacity, troop_unlocked: unlock, hero_available: hero,
-      }) : undefined;
-      setSubmittedFile(file);
-      await run({ mode, file, cloudStrategy: cloud, profile });
-    } catch (failure) { setError(getError(failure)); }
-    finally { setCreating(false); }
+    if (!['image/jpeg', 'image/png'].includes(file.type) || !file.size || file.size > 5 * 1024 * 1024) {
+      setError('Choose a PNG or JPEG file up to 5 MiB.');
+      return;
+    }
+    setSelected(undefined);
+    onImage(file, file.name, 'upload');
   };
-  const invalidImage = () => setError('This file could not be previewed. Choose a valid PNG or JPEG.');
-  return <div className="two-col">
-    <Panel title="Attack blueprint" caption={mode === 'fixture' ? 'Illustrated base from the synthetic training scenario' : 'Coordinates are relative to the original screenshot'}
-      icon={<Crosshair/>} actions={<RunBadge run={active?.run}/>}>
-      {awaitingHistoricalImage ? <Empty>Reload the original image locally to place the saved observations.</Empty>
-        : mode === 'gemini' && !img ? <Empty>Choose an enemy base screenshot to preview the blueprint.</Empty>
-        : <Blueprint image={img} observations={observations} plan={result?.plan} alternate={result?.alternate_entry} imageError={invalidImage}/>}
-      {active?.run.error && <ErrorNote message={active.run.error.message}/>}
-      {busy && <div className="progress-line" role="status">Tracking the analysis…</div>}
-      {retry && <button className="button" onClick={retry}>Reload analysis progress</button>}
-    </Panel>
 
-    <div className="stack">
-      <Panel title="Scouting setup" icon={<ScanLine/>} actions={<Badge tone={mode === 'fixture' ? 'gold' : 'purple'}>{mode === 'fixture' ? 'Offline' : 'Gemini'}</Badge>}>
-        <form className="stack" onSubmit={submit}>
-          <fieldset disabled={locked || busy || creating}>
-            <legend>Observation source</legend>
-            <div className="switcher"><button type="button" aria-pressed={mode === 'fixture'} onClick={() => setMode('fixture')}>Training base</button>
-              <button type="button" aria-pressed={mode === 'gemini'} onClick={() => setMode('gemini')}>Screenshot</button></div>
-            {mode === 'gemini' && <>
-              <label className="file-box"><FileImage size={22}/><span><b>{file?.name || 'Choose a base screenshot'}</b><small>PNG or JPEG · up to 5 MiB</small></span>
-                <input type="file" aria-label="Base screenshot" accept="image/png,image/jpeg" onChange={(event) => {
-                  const next = event.currentTarget.files?.[0];
-                  if (!next || !['image/png', 'image/jpeg'].includes(next.type) || !next.size || next.size > 5 * 1024 * 1024) {
-                    setError('Choose a PNG or JPEG file up to 5 MiB.'); event.currentTarget.value = ''; setFile(undefined); return;
-                  }
-                  setError(''); setFile(next);
-                }}/>
-              </label>
-              {configured === false && <p className="note warning">Gemini setup is required to analyze a screenshot. Training mode is available offline.</p>}
-              <label className="check"><input type="checkbox" checked={cloud} onChange={(event) => setCloud(event.target.checked)}/> Ask Gemini to draft the training strategy</label>
-              <small>The API sends the screenshot to Gemini when you run analysis. The army uses synthetic catalog entries.</small>
-            </>}
-            <details className="options"><summary>Demo player profile</summary>
-              <label className="check"><input type="checkbox" checked={custom} onChange={(event) => setCustom(event.target.checked)}/> Customize training capabilities</label>
-              {custom ? <div className="form-grid">
-                <label>Army capacity<input type="number" min="1" max="100" required value={capacity} onChange={(event) => setCapacity(event.target.valueAsNumber || 0)}/></label>
-                <label>Spell capacity<input type="number" min="0" max="100" required value={spellCapacity} onChange={(event) => setSpellCapacity(event.target.valueAsNumber || 0)}/></label>
-                <label className="check"><input type="checkbox" checked={unlock} onChange={(event) => setUnlock(event.target.checked)}/> Demo troop unlocked</label>
-                <label className="check"><input type="checkbox" checked={hero} onChange={(event) => setHero(event.target.checked)}/> Demo hero available</label>
-              </div> : <p className="muted">Fixture profile · 10 army slots · 2 spell slots</p>}
-            </details>
-          </fieldset>
-          {error && <ErrorNote message={error}/>}
-          <button className="button primary" disabled={busy || locked || creating}><Crosshair size={17}/>{busy || creating ? 'Analyzing…' : mode === 'gemini' ? 'Analyze screenshot' : 'Analyze training base'}</button>
-        </form>
-      </Panel>
+  return <div className="war-room">
+    <section className="instrument scout-field" aria-labelledby={region + '-scout'}>
+      <header className="instrument-head">
+        <div><div className="instrument-title"><ScanLine size={21}/><h2 id={region + '-scout'}>Scout Board</h2></div><p>Enemy base screenshot</p></div>
+        <Badge tone={approved ? 'success' : 'gold'}>{source || online ? stateLabels[scoutPhase] : 'Awaiting capture'}</Badge>
+      </header>
+      <div className="instrument-body">
+        {source ? <ScoutMap source={source} plan={approved} observations={showDefenses ? observations : []}
+          selected={selected} select={setSelected} failed={() => setError('This file could not be displayed. Choose another screenshot.')}/>
+          : <div className="viewport viewport-empty board-empty">
+            <div className="reticle" aria-hidden="true"><Crosshair size={32}/></div>
+            <div><strong>No scout image yet</strong><p>Open an enemy base with Scout in the game, or upload a screenshot.</p></div>
+          </div>}
+        <div className="media-toolbar">
+          <button className="button" onClick={() => input.current?.click()} disabled={controlBusy}><FileUp size={17}/> Upload screenshot</button>
+          <input type="file" hidden ref={input} aria-label="Base screenshot" accept="image/png,image/jpeg"
+            onChange={(event) => { upload(event.target.files?.[0]); event.target.value = ''; }}/>
+          {source && <button className="button primary" disabled={!configured || controlBusy} onClick={() => void submit(() => onAnalyze(source.file, inventory()))}>
+            <Crosshair size={17}/>{busy ? 'Analyzing…' : approved ? 'Analyze again' : 'Analyze screenshot'}</button>}
+          {observations.length > 0 && source && <label className="check map-option"><input type="checkbox" checked={showDefenses}
+            onChange={(event) => setShowDefenses(event.target.checked)}/> Defenses</label>}
+        </div>
+        {online && <div className="scout-sync">
+          <div className="scout-sync-head"><b><Frame size={17}/> Scout capture</b>
+            <label className="check"><input type="checkbox" checked={session.auto} disabled={mobile.changing} onChange={(event) => void mobile.setScouting(event.target.checked)}/> Automatic scouting</label></div>
+          <div className="signal-row">
+            <span>Screen <b>{stateLabels[session.screen]}</b></span>
+            <span>Frame <b>{!session.frame ? 'Waiting' : session.quality ? 'Clear' : 'Check focus'}</b></span>
+            <span>Camera <b>{session.stable ? 'Stable' : 'Moving'}</b></span>
+          </div>
+          {session.auto && session.screen !== 'SCOUTING' && <p className="small muted">
+            {session.ocr ? 'Open the English Scout screen in the game.' : 'Local screen recognition needs Tesseract.'}{' '}
+            <button className="text-action" onClick={() => void mobile.setScouting(true, true)} disabled={mobile.changing}>I’m on the Scout screen</button>
+          </p>}
+          {liveFrame && <div className="capture-confirm">
+            <label className="check"><input type="checkbox" checked={confirm} onChange={(event) => setConfirm(event.target.checked)}/>
+              {automaticCandidate ? 'Stable Scout frame found. I can see the whole enemy base.' : 'I can see the whole enemy base.'}</label>
+            <div className="toolbar">
+              <button className="button primary" onClick={() => capture()} disabled={!confirm || controlBusy}><ScanLine size={17}/>
+                {configured ? automaticCandidate ? 'Confirm & analyze' : 'Capture & analyze' : 'Capture image'}</button>
+              {session.duplicate && <button className="button" onClick={() => capture(true)} disabled={!confirm || controlBusy}>Reanalyze this base</button>}
+            </div>
+          </div>}
+        </div>}
+        {!configured && configured !== null && <p className="media-note"><ShieldCheck size={15}/> Connect Gemini in the local configuration to create attack orders.</p>}
+        {error && <ErrorNote message={error}/>}
+        {snapshot?.run.error && <ErrorNote message={snapshot.run.error.message}/>}
+        {retry && <button className="button" onClick={retry}>Resume checking this run</button>}
+      </div>
+    </section>
 
-      <Panel title="Scout intelligence" caption="Source and confidence are reported per candidate." icon={<ScanLine/>}>
-        {observations.length ? <ul className="readout">{observations.map((item) => <li key={item.id}>
-          <strong>{item.building_id ? title(item.building_id) : 'Uncertain structure'}</strong><span>{title(item.source)} · {Math.round(item.confidence * 100)}%{!item.position && ' · No coordinates'}</span>
-        </li>)}</ul> : <Empty>Structure candidates appear after Scout completes.</Empty>}
+    <section className="instrument battle-field" aria-labelledby={region + '-live'}>
+      <header className="instrument-head"><div><div className="instrument-title"><Radio size={21}/><h2 id={region + '-live'}>Live Battle</h2></div>
+        <p>Read-only Android mirror</p></div><Badge tone={liveFrame ? 'success' : 'neutral'}>{liveFrame ? 'Connected' : online ? 'Connecting' : 'Offline'}</Badge></header>
+      <div className="instrument-body">
+        <div className={`viewport ${liveFrame ? 'mirror-viewport' : 'viewport-empty'}`}>
+          {liveFrame ? <img src={mirrorUrl(session.id)} alt="Live Android video" onError={() => setError('The Android mirror stopped receiving video. Reconnect the device.')}/>
+            : <><div className="reticle phone-reticle" aria-hidden="true"><Smartphone size={29}/></div>
+              <div><strong>{online ? 'Waiting for video' : 'Connect your Android'}</strong><p>{online ? 'Unlock the phone to start mirroring.' : 'Connect by USB and approve debugging on the phone.'}</p></div></>}
+        </div>
+        {online ? <div className="media-toolbar">
+          <button className="button" onClick={() => { live.stop(); setConfirm(false); void mobile.disconnect(); }} disabled={mobile.changing}><Unplug size={16}/> Disconnect</button>
+          {live.status === 'idle' ? <button className="button primary" onClick={() => live.start(result ? snapshot?.run.run_id : undefined)}
+            disabled={!liveFrame || !mobile.liveConfigured}><Headphones size={17}/> Start live coaching</button>
+            : <button className="button primary" onClick={live.stop}><Headphones size={17}/> Stop coaching</button>}
+          <button className="button icon-button" type="button" aria-label={muted ? 'Unmute coaching' : 'Mute coaching'} onClick={() => {
+            setMuted(!muted); live.mute(!muted);
+          }}>{muted ? <VolumeX size={18}/> : <Volume2 size={18}/>}</button>
+        </div> : <div className="media-toolbar device-toolbar">
+          {authorized.length > 1 && <select aria-label="Android device" value={preferredDevice?.serial ?? ''}
+            onChange={(event) => setDevice(event.target.value)}>
+            {authorized.map((item) => <option key={item.serial} value={item.serial}>{item.name} · {item.serial.slice(-6)}</option>)}
+          </select>}
+          <button className="button primary" disabled={!preferredDevice || mobile.changing || mobile.scanning}
+            onClick={() => { if (preferredDevice) void mobile.connect(preferredDevice.serial); }}><Smartphone size={17}/> Connect Android</button>
+          <button className="button" onClick={() => void mobile.refreshDevices()} disabled={mobile.scanning}>{mobile.scanning ? 'Scanning…' : 'Scan USB'}</button>
+        </div>}
+        {online && !mobile.liveConfigured && <p className="media-note"><Headphones size={15}/> Set GEMINI_LIVE_MODEL to enable live coaching.</p>}
+        {online && mobile.liveConfigured && live.status === 'idle' && <p className="media-note"><ShieldCheck size={15}/> Coaching shares sampled battle frames with Gemini.</p>}
+        {!online && mobile.devices.some(({ state }) => state === 'unauthorized') && <p className="media-note">Approve the USB debugging prompt on your phone, then scan again.</p>}
+        {!online && mobile.deviceIssue && <p className="media-note">{mobile.deviceIssue}</p>}
+        {(mobile.error || session?.error) && <ErrorNote message={mobile.error || session?.error || ''}/>}
+      </div>
+    </section>
+
+    <div className="scout-orders">
+      <Panel title="Attack Orders" icon={<Swords size={21}/>} actions={snapshot && <RunBadge run={snapshot.run}/>}>
+        <details className="orders-inventory"><summary><span>Army and spells</span><small>Optional</small><ChevronDown size={16}/></summary>
+          <div className="inventory-fields">
+            <label>Troops on hand<input value={troops} maxLength={400} onChange={(event) => setTroops(event.target.value)} placeholder="Dragon × 8, Balloon × 6"/></label>
+            <label>Spells on hand<input value={spells} maxLength={300} onChange={(event) => setSpells(event.target.value)} placeholder="Rage × 2, Freeze × 3"/></label>
+          </div>
+          <p className="small muted">Enter the quantities shown in the game. Without a loadout, orders are conditional.</p>
+        </details>
+        {approved ? <OrderList plan={approved} selected={selected} select={setSelected}/>
+          : <Empty>{busy ? 'Scout and Tactician are reviewing the captured base.' : 'Analyze a base to get an entry point, deployment order, and spell cues.'}</Empty>}
+        {snapshot && <details className="review-details"><summary>Scout, Tactician, Critic & Chief review</summary>
+          {snapshot.panels.some(({ stage }) => stage === 'scout') && <p className="small muted">{observations.length} visible structure candidates</p>}
+          <ReviewList snapshot={snapshot}/>
+          <button className="text-action" onClick={openLog}>Open operation log <ArrowUpRight size={15}/></button>
+        </details>}
       </Panel>
     </div>
-    <Panel title="Approved strategy" icon={<Swords/>} actions={result && <Badge tone="success">Validated loadout</Badge>}>
-      {result ? <Strategy plan={result.plan}/> : <Empty>Launch the analysis to get an army and deployment blueprint.</Empty>}
-      {result?.contingency && <p className="note success">A local hero policy is available in Simulation Lab at {result.contingency.hp_threshold}% HP.</p>}
-      {result && <p className="muted small">Review structure candidates in the map. The alternate entry uses the same checked loadout.</p>}
-    </Panel>
-    <Panel title="Critic & Chief review" icon={<ShieldCheck/>} actions={active && <button className="text-action" onClick={navigate}>Open agent log <ArrowUpRight size={14}/></button>}>
-      <ReviewList snapshot={active}/>
-      {result && <p className="note success">Chief Reviewer approved the proposal after deterministic checks.</p>}
-    </Panel>
 
+    <Panel title="Live Callouts" icon={<Headphones size={21}/>} className="live-callouts" actions={<Badge tone={live.status === 'active' ? 'success' : 'neutral'}>{live.status === 'connecting' ? 'Connecting' : stateLabels[phase]}</Badge>}>
+      {live.error && <ErrorNote message={live.error}/>}
+      {live.captions.length ? <ol className="caption-list" role="log">{live.captions.map((line) =>
+        <li key={line.id}><WandSparkles size={15}/><span>{line.text}</span>{line.latency !== null && <small title="Elapsed from frame capture to first caption">{line.latency} ms</small>}</li>)}</ol>
+        : <Empty>{live.status === 'active' ? 'Listening for a change on the battlefield.' : 'Start coaching when your attack begins.'}</Empty>}
+    </Panel>
   </div>;
 }
 
-function Strategy({ plan }: { plan: Plan }) {
-  const loadout = (items: Record<string, number>) => Object.entries(items).map(([name, count]) => `${count} × ${title(name)}`).join(', ');
-  const metrics: [string, ReactNode][] = [
-    ['Army', loadout(plan.army)], ['Spells', loadout(plan.spells) || 'None recommended'],
-    ['Heroes', plan.hero_ids.map(title).join(', ') || 'None recommended'],
-  ];
-  return <><dl className="stats three">{metrics.map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl>
-    <ol className="strategy">{plan.callouts.map((callout, index) => <li key={index}><Badge tone={callout.kind === 'threat' ? 'warning' : 'gold'}>{title(callout.kind)}</Badge>{callout.text}</li>)}</ol></>;
+function ScoutMap({ source, plan, observations, selected, select, failed }: {
+  source: ScoutSource; plan?: Plan; observations: PointObservation[]; selected?: number; select: (id: number) => void; failed: () => void;
+}) {
+  const points = plan?.orders ?? [];
+  const firstDeployment = points.find(({ kind }) => kind === 'deploy');
+  const marker = (x: number, y: number) => ({ left: `${x * 100}%`, top: `${y * 100}%` });
+  return <figure className="scout-map">
+    <div className="scout-image"><img src={source.url} alt="Selected enemy base screenshot" onError={failed}/>
+      {plan && <div className="map-annotations">
+        {firstDeployment && <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+          <line x1={plan.entry.x * 100} y1={plan.entry.y * 100}
+            x2={firstDeployment.position.x * 100} y2={firstDeployment.position.y * 100}
+            stroke="#f4bc52" strokeWidth="2.5" vectorEffect="non-scaling-stroke" strokeDasharray="6 5"/>
+        </svg>}
+        <button className="map-pin entry-pin" type="button" style={marker(plan.entry.x, plan.entry.y)}
+          aria-label="Recommended entry" aria-pressed={selected === -1} onClick={() => select(-1)}><ArrowDownRight size={17}/></button>
+        {points.map((order, index) => <button type="button" key={index} className={`map-pin ${order.kind}-pin`}
+          style={marker(order.position.x, order.position.y)} title={order.cue} onClick={() => select(index)}
+          aria-label={`${title(order.kind)} order ${index + 1}`} aria-pressed={selected === index}>{index + 1}</button>)}
+        {observations.flatMap((observation) => observation.position ? [<span key={observation.id} className="defense-pin"
+          title={observation.building_id ? title(observation.building_id) : 'Uncertain structure'}
+          style={marker(observation.position.x, observation.position.y)}/>] : [])}
+      </div>}
+    </div>
+    <figcaption><span>{source.type === 'android' ? 'Android capture' : 'Uploaded screenshot'} <span aria-hidden="true">·</span> {source.label}</span>
+      {plan && <span className="map-key"><i/> Entry & deployment <b/> Spell</span>}</figcaption>
+  </figure>;
+}
+
+function OrderList({ plan, selected, select }: { plan: Plan; selected?: number; select: (id: number) => void }) {
+  return <ol className="battle-orders">
+    <li><button type="button" className="order-item" aria-pressed={selected === -1} onClick={() => select(-1)}>
+      <span className="order-stamp"><ArrowDownRight size={18}/></span><span><b>Entry point</b><small>Start at the marked edge after verifying the deployment boundary.</small></span>
+    </button></li>
+    {(plan.orders ?? []).map((order, index) => <li key={index}><button type="button"
+      className="order-item" aria-pressed={selected === index} onClick={() => select(index)}>
+      <span className={`order-stamp ${order.kind}`}>{index + 1}</span><span>
+        <b>{order.unit ? `${order.quantity} × ${order.unit}` : order.kind === 'spell' ? 'Spell placement' : 'Troop deployment'}</b>
+        <small>{order.cue}</small></span>
+      {order.after_seconds !== null && <Badge tone="gold">~{order.after_seconds}s in</Badge>}
+    </button></li>)}
+  </ol>;
 }

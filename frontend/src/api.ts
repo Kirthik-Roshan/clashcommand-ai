@@ -6,8 +6,11 @@ export type Phase = 'queued' | 'running' | 'approved' | 'rejected' | 'needs_inpu
 export type PointObservation = {
   id: string; building_id: string | null; position: Point | null; confidence: number; source: 'fixture' | 'model';
 }
+export type TacticalOrder = { kind: 'deploy' | 'spell'; position: Point; after_seconds: number | null;
+  cue: string; unit: string | null; quantity: number | null };
 export type Plan = {
   army: Record<string, number>; spells: Record<string, number>; hero_ids: string[]; entry: Point;
+  orders?: TacticalOrder[];
   callouts: { kind: string; text: string; position: Point | null; evidence_ids: string[] }[];
 }
 export type Interval = { start: string; end: string }

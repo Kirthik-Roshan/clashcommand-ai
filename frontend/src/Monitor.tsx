@@ -2,9 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Aperture, Film, MonitorUp, ScanLine, Volume2 } from 'lucide-react';
 import { clock, getError, ms } from './api';
 import { Badge, Empty, ErrorNote, Panel } from './ui';
-import replayClip from './assets/training-replay.mp4';
 
-type Source = { kind: 'replay'; url: string; name: string; local: boolean } | { kind: 'capture'; stream: MediaStream };
+type Source = { kind: 'replay'; url: string; name: string } | { kind: 'capture'; stream: MediaStream };
 type Reading = { time: number; movement: number; processing: number; sample: number };
 const width = 80;
 const height = 45;
@@ -49,7 +48,7 @@ export function BattleMonitor() {
       player.removeAttribute('src');
       player.load();
       if (source.kind === 'capture') source.stream.getTracks().forEach((track) => track.stop());
-      else if (source.local) URL.revokeObjectURL(source.url);
+      else URL.revokeObjectURL(source.url);
       if (speech.current) window.speechSynthesis?.cancel();
     };
   }, [source]);
@@ -122,9 +121,8 @@ export function BattleMonitor() {
             const file = event.currentTarget.files?.[0]; event.currentTarget.value = '';
             if (!file) return;
             if (!file.size || file.size > 500 * 1024 * 1024 || !/\.(mp4|webm)$/i.test(file.name)) { setError('Choose an MP4 or WebM file up to 500 MiB.'); return; }
-            startSource({ kind: 'replay', local: true, url: URL.createObjectURL(file), name: file.name });
+            startSource({ kind: 'replay', url: URL.createObjectURL(file), name: file.name });
           }}/></label>
-        <button className="button" onClick={() => startSource({ kind: 'replay', local: false, url: replayClip, name: 'Synthetic training recording' })} disabled={capturePending}>Load training clip</button>
         <button className="button" onClick={() => void capture()} disabled={capturePending}><MonitorUp size={16}/> {capturePending ? 'Waiting for selection…' : 'Share capture window'}</button>
         {source && <button className="button" onClick={() => startSource()} disabled={capturePending}>Close source</button>}
       </div>
