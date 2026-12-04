@@ -14,6 +14,9 @@ from .agents.battle_fixture import BATTLE_FIXTURE_ID, BattleFixture, load_battle
 from .agents.gemini import GeminiScout
 from .agents.village import run_fixture_village
 from .game.catalog import UpgradeCatalog, load_fixture_upgrade_catalog
+from .game.simulation import (
+    SimulationFinished, SimulationStep, SimulationStore, SimulationView, StaleSimulation, load_fixture_simulation,
+)
 from .contracts.game import PlayerProfile, VillageState
 from .contracts.runs import EventsPage, RunCreated, RunDashboard, RunView
 from .db import RecordNotFound, SqliteStore, StaleSnapshot
@@ -41,6 +44,7 @@ def create_app(database_path: Path | None = None) -> FastAPI:
             store.save_snapshot(fixture)
         application.state.battle_fixture = load_battle_fixture()
         application.state.village_catalog = load_fixture_upgrade_catalog()
+        application.state.simulations = SimulationStore(load_fixture_simulation())
         key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
         model = os.environ.get("GEMINI_MODEL")
         application.state.scout = GeminiScout(key, model) if key and model else None
@@ -65,6 +69,30 @@ def create_app(database_path: Path | None = None) -> FastAPI:
     @app.get("/api/v1/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.post("/api/v1/simulations", status_code=201)
+    def create_simulation(http_request: Request) -> SimulationView:
+        return http_request.app.state.simulations.create()
+
+    @app.get("/api/v1/simulations/{simulation_id}")
+    def get_simulation(simulation_id: str, http_request: Request) -> SimulationView:
+        try:
+            return http_request.app.state.simulations.get(simulation_id)
+        except KeyError:
+            raise RecordNotFound(simulation_id) from None
+
+    @app.post("/api/v1/simulations/{simulation_id}/step")
+    def step_simulation(simulation_id: str, step: SimulationStep, http_request: Request) -> SimulationView:
+        try:
+            return http_request.app.state.simulations.step(simulation_id, step.expected_version)
+        except KeyError:
+            raise RecordNotFound(simulation_id) from None
+        except StaleSimulation as exc:
+            raise HTTPException(status_code=409, detail={
+                "code": "STALE_SIMULATION", "current_version": exc.current_version,
+            }) from None
+        except SimulationFinished:
+            raise HTTPException(status_code=409, detail={"code": "SIMULATION_FINISHED"}) from None
 
     @app.get("/api/v1/profiles/{snapshot_id}")
     def get_profile(snapshot_id: str, version: Annotated[int | None, Query(ge=1)] = None) -> PlayerProfile:
