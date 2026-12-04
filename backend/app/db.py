@@ -100,6 +100,20 @@ class SqliteStore:
                 (kind, snapshot.id, snapshot.version, snapshot.model_dump_json()),
             )
 
+    def fail_interrupted_runs(self) -> None:
+        """The demo uses one API process per database, so in-flight runs at startup were interrupted."""
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute("SELECT view FROM runs WHERE json_extract(view, '$.status') IN ('queued', 'running')")
+            for row in rows.fetchall():
+                view = RunView.model_validate_json(row[0])
+                finished = RunView(**(view.model_dump() | {"status": "failed", "error": RunError(
+                    code="RUN_INTERRUPTED", message="The API restarted before the workflow finished. Start a new run.",
+                )}))
+                self._write_run(db, finished, EventDetails(
+                    stage="runner", kind="run_finished", data={"status": "failed", "code": "RUN_INTERRUPTED"},
+                ))
+
     def get_profile(self, snapshot_id: str, version: int | None = None) -> PlayerProfile:
         return PlayerProfile.model_validate_json(self._get_snapshot("battle", snapshot_id, version))
 
@@ -205,6 +219,8 @@ class SqliteStore:
             ):
                 raise RunStateError("Approval requires passing validation for the proposal and snapshot")
             details = EventDetails(stage="runner", kind="run_finished", data={"status": status})
+            if error is not None:
+                details.data["code"] = error.code
             self._write_run(db, finished, details)
 
     def _write_run(self, db: sqlite3.Connection, view: RunView, details: EventDetails) -> None:
