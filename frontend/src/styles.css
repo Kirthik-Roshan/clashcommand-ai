@@ -143,6 +143,16 @@ input[type='checkbox'] { accent-color:var(--gold); width:15px; height:15px; marg
 .file-box small { display:block; }
 .file-box input,.file-button input { position:absolute; opacity:0; cursor:pointer; inset:0; width:100%; }
 .file-button { position:relative; }
+.agent-pathways { display:grid; gap:7px; }
+.agent-pathway { display:grid; grid-template-columns:62px minmax(0,1fr); align-items:center; gap:5px 8px; padding:8px 10px; border:1px solid var(--border); border-radius:6px; }
+.agent-pathway ol,.agent-pathway li,.agent-pathway small { display:flex; align-items:center; gap:6px; }
+.agent-pathway ol { flex-wrap:wrap; }
+.agent-pathway small { grid-column:2; }
+.agent-pathway li > svg,.agent-pathway small > svg { color:var(--gold); }
+@media (max-width:500px) {
+  .agent-pathway { grid-template-columns:1fr; }
+  .agent-pathway small { grid-column:1; }
+}
 .agent-roster { display:grid; gap:6px; }
 .agent { display:flex; min-width:0; align-items:center; gap:9px; padding:7px 0; border-bottom:1px solid var(--border); }
 .agent:last-child { border:0; }

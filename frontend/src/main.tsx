@@ -5,7 +5,7 @@ import '@fontsource-variable/inter';
 import '@fontsource/barlow-condensed/latin-700.css';
 import './styles.css';
 import { api, followRun, getError, reference, terminal, type Profile, type Run, type RunKind, type Snapshot, type Village } from './api';
-import { AgentRoster, Badge, Empty, ErrorNote, Panel, RunList, Timeline } from './ui';
+import { AgentFlow, AgentRoster, Badge, Empty, ErrorNote, Panel, RunList, Timeline } from './ui';
 import { WarRoom, type BattleInput } from './WarRoom';
 import { VillagePlanner } from './Village';
 import { SimulationLab, useSimulation } from './Simulation';
@@ -232,7 +232,8 @@ function App() {
       {page === 'simulation' && <SimulationLab session={simulator}
         policyRunId={battle?.run.result?.kind === 'battle' && battle.run.result.contingency ? battle.run.run_id : undefined}/>}
       {page === 'activity' && <>
-        <Panel title="Agent workflow" caption="Critic can return the battle proposal for revision. Village proposals go from Economy to Chief Reviewer." icon={<Shield/>}>
+        <Panel title="Agent workflow" icon={<Shield/>}>
+          <AgentFlow/>
           <AgentRoster snapshots={activeHistory ? [activeHistory] : runSnapshots}/>
         </Panel>
         <div className="two-col">

@@ -1,5 +1,5 @@
 import { type ReactNode } from 'react';
-import { Activity, ArrowRight, CircleAlert, Clock, Database, ScanLine, ShieldCheck, Swords } from 'lucide-react';
+import { Activity, ArrowRight, CircleAlert, Clock, Database, RotateCcw, ScanLine, ShieldCheck, Swords } from 'lucide-react';
 import { type Event, type Run, type Snapshot, ms, time, title } from './api';
 
 export function Badge({ children, tone = 'neutral' }: { children: ReactNode; tone?: string }) {
@@ -46,6 +46,24 @@ export function eventSummary(event: Event) {
   if (kind === 'observations_recorded') return `${data.observations?.length ?? 0} candidates · ${title(data.source || 'unknown')}`;
   if (kind === 'proposal_created') return `Proposal ${event.attempt ?? '—'} · ${title(data.source || 'unknown')}`;
   return title(kind);
+}
+
+export function AgentFlow() {
+  const pathways = [
+    { name: 'Battle', stages: ['scout', 'tactician', 'critic', 'reviewer'], revision: 'Critic returns failed checks to Battle Tactician' },
+    { name: 'Village', stages: ['economy', 'reviewer'], revision: 'Chief Reviewer returns scheduling conflicts to Economy' },
+  ];
+  return <div className="agent-pathways">{pathways.map(({ name, stages, revision }) => (
+    <div key={name} className="agent-pathway">
+      <b>{name}</b>
+      <ol aria-label={name + ' workflow'}>{stages.map((id, index) => {
+        const agent = roster.find((item) => item.id === id)!;
+        return <li key={id}>{index > 0 && <ArrowRight size={14} aria-hidden="true"/>}
+          <Badge tone={agent.tone}>{agent.name}</Badge></li>;
+      })}</ol>
+      <small><RotateCcw size={13}/>{revision}</small>
+    </div>
+  ))}</div>;
 }
 
 export function AgentRoster({ snapshots }: { snapshots: Snapshot[] }) {
