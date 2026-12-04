@@ -13,7 +13,7 @@ from .agents.battle import run_battle
 from .agents.battle_fixture import BATTLE_FIXTURE_ID, BattleFixture, load_battle_fixture
 from .agents.gemini import GeminiScout
 from .agents.village import run_fixture_village
-from .agents.village_fixture import VillageFixtureCatalog, load_village_catalog
+from .game.catalog import UpgradeCatalog, load_fixture_upgrade_catalog
 from .contracts.game import PlayerProfile, VillageState
 from .contracts.runs import EventsPage, RunCreated, RunDashboard, RunView
 from .db import RecordNotFound, SqliteStore, StaleSnapshot
@@ -40,7 +40,7 @@ def create_app(database_path: Path | None = None) -> FastAPI:
         for fixture in fixtures:
             store.save_snapshot(fixture)
         application.state.battle_fixture = load_battle_fixture()
-        application.state.village_catalog = load_village_catalog()
+        application.state.village_catalog = load_fixture_upgrade_catalog()
         key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
         model = os.environ.get("GEMINI_MODEL")
         application.state.scout = GeminiScout(key, model) if key and model else None
@@ -103,7 +103,7 @@ def create_app(database_path: Path | None = None) -> FastAPI:
                 raise HTTPException(status_code=503, detail={
                     "code": "RUNNER_NOT_READY", "message": "Use fixture mode for village runs.",
                 })
-            catalog: VillageFixtureCatalog = http_request.app.state.village_catalog
+            catalog: UpgradeCatalog = http_request.app.state.village_catalog
             created = store.create_run(request, catalog.version)
             tasks.add_task(run_fixture_village, store, created.run_id, catalog)
             return created
