@@ -1,3 +1,5 @@
+av>=14,<19
+opencv-python-headless>=4.11,<5
 fastapi>=0.143.4,<1
 google-genai>=1.50,<3
 pillow>=11,<14

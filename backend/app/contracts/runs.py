@@ -1,6 +1,6 @@
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, JsonValue, model_validator
+from pydantic import Field, JsonValue, StringConstraints, model_validator
 
 from .game import (
     AbilityPolicy,
@@ -30,12 +30,39 @@ class Callout(Contract):
     position: Point | None = None
 
 
+UnitName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=45,
+                                            pattern=r"^[A-Za-z0-9][A-Za-z0-9 .'-]*$")]
+OrderCount = Annotated[int, Field(strict=True, ge=1, le=350)]
+OrderText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+
+
+class BattleInventory(Contract):
+    troops: dict[UnitName, OrderCount] = Field(default_factory=dict, max_length=20)
+    spells: dict[UnitName, OrderCount] = Field(default_factory=dict, max_length=12)
+
+
+class TacticalOrder(Contract):
+    kind: Literal["deploy", "spell"]
+    position: Point
+    after_seconds: Annotated[int, Field(strict=True, ge=0, le=180)] | None = None
+    cue: OrderText
+    unit: UnitName | None = None
+    quantity: OrderCount | None = None
+
+    @model_validator(mode="after")
+    def paired_quantity(self) -> Self:
+        if (self.unit is None) != (self.quantity is None):
+            raise ValueError("A named unit or spell requires a quantity.")
+        return self
+
+
 class AttackPlan(Contract):
     army: dict[Identifier, Version]
     spells: dict[Identifier, Version]
     hero_ids: list[Identifier]
     entry: Point
     callouts: list[Callout]
+    orders: list[TacticalOrder] = Field(default_factory=list, max_length=12)
 
 
 class ScheduledUpgrade(TimeWindow):
@@ -104,14 +131,17 @@ class BattleRunRequest(RunRequestBase):
     kind: Literal["battle"]
     profile: SnapshotRef
     fixture_id: Identifier | None = None
-    strategy: Literal["local", "gemini"] = "local"
+    strategy: Literal["local", "gemini", "advisory"] = "local"
+    inventory: BattleInventory | None = None
 
     @model_validator(mode="after")
     def correct_fixture_mode(self) -> Self:
         if (self.mode == "fixture") != (self.fixture_id is not None):
             raise ValueError("fixture_id is required exactly in fixture mode")
-        if self.mode == "fixture" and self.strategy == "gemini":
+        if self.mode == "fixture" and self.strategy != "local":
             raise ValueError("Gemini strategy requires Gemini screenshot mode")
+        if self.inventory is not None and self.strategy != "advisory":
+            raise ValueError("A declared inventory is supported with advisory planning.")
         return self
 
 
@@ -134,6 +164,7 @@ class BattleResult(Contract):
     plan: AttackPlan
     alternate_entry: Point | None = None
     contingency: AbilityPolicy | None = None
+    advisory: bool = False
 
 
 class VillageResult(Contract):

@@ -1,0 +1,220 @@
+import asyncio
+from contextlib import closing
+from io import BytesIO
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic
+from types import SimpleNamespace
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import patch
+
+import av
+import cv2
+from fastapi.testclient import TestClient
+import numpy as np
+
+from backend.app.main import create_app
+from backend.app.mobile_live import LiveCoach
+from backend.app.mobile_capture import CaptureError, CaptureSettings, FrameBuffer, MirrorSession, classify_hud, h264_images
+
+RECORDING = Path(__file__).resolve().parents[2] / "frontend" / "tests" / "fixtures" / "recorded-frame-change.mp4"
+
+
+def artificial_frame() -> np.ndarray:
+    """Synthetic screen image with enough edges to exercise measured frame quality."""
+    image = np.full((450, 800, 3), (65, 80, 70), dtype=np.uint8)
+    for x in range(0, 800, 30):
+        for y in range(0, 450, 30):
+            if (x + y) % 60 == 0:
+                cv2.rectangle(image, (x, y), (x + 14, y + 14), (235, 209, 185), -1)
+    return image
+
+
+class FrameSelectionTests(TestCase):
+    def test_stability_confirmation_duplicate_and_reanalysis(self):
+        frames = FrameBuffer(CaptureSettings())
+        image = artificial_frame()
+        frames.label("SCOUTING")
+        self.assertEqual(frames.status(True, 0)["screen"], "UNKNOWN_SCREEN")
+        frames.label("SCOUTING")
+        frames.publish(image, 0)
+        frames.publish(np.roll(image, 13, axis=1), .5)
+        self.assertEqual(frames.status(True, .5)["phase"], "WAITING_FOR_STABLE_FRAME")
+        frames.publish(image, 1)
+        frames.publish(image, 2.6)
+        self.assertEqual(frames.status(True, 2.6)["phase"], "WAITING_FOR_FULL_BASE")
+        with self.assertRaisesRegex(CaptureError, "whole base"):
+            frames.capture(4, False, True, False, now=2.6)
+        frame = frames.capture(4, True, True, False, now=2.6)
+        frames.mark_captured(frame)
+        with self.assertRaisesRegex(CaptureError, "already captured"):
+            frames.capture(4, True, True, False, now=2.6)
+        self.assertIs(frames.capture(4, True, True, True, now=2.6), frame)
+        with self.assertRaisesRegex(CaptureError, "No current"):
+            frames.capture(4, True, True, True, now=40)
+
+    def test_hud_rules_require_recognizable_controls(self):
+        for text, expected in (
+            ("Return to War Map", "SCOUTING"), ("End Scout", "SCOUTING"),
+            ("Total Damage 56% Return Home", "BATTLE_COMPLETE"), ("End Battle", "BATTLE_ACTIVE"),
+            ("War Details / Battle Day", "WAR_MAP"), ("Attack / Shop", "HOME_VILLAGE"),
+            ("Attack", "UNKNOWN_SCREEN"), ("notification text", "UNKNOWN_SCREEN"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(classify_hud(text), expected)
+
+    def test_recorded_clip_can_follow_the_raw_h264_decode_path(self):
+        raw = BytesIO()
+        with av.open(str(RECORDING)) as incoming, av.open(raw, mode="w", format="h264") as outgoing:
+            track = outgoing.add_stream("libx264", rate=12)
+            track.width, track.height, track.pix_fmt = 640, 360, "yuv420p"
+            track.codec_context.options = {"preset": "ultrafast", "tune": "zerolatency"}
+            for index, frame in enumerate(incoming.decode(video=0)):
+                for packet in track.encode(frame.reformat(width=640, height=360, format="yuv420p")):
+                    outgoing.mux(packet)
+                if index >= 11:
+                    break
+            for packet in track.encode():
+                outgoing.mux(packet)
+        data = raw.getvalue()
+        with closing(h264_images(data[i:i + 727] for i in range(0, len(data), 727))) as images:
+            image = next(images)
+            self.assertEqual(image.shape, (360, 640, 3))
+            self.assertTrue(len(list(images)) >= 5)
+
+
+class NativeLaunchTests(TestCase):
+    def test_server_launch_uses_video_only_and_releases_its_forward(self):
+        from backend.app.mobile_capture import AndroidMirror
+        mirror = AndroidMirror(CaptureSettings(server="scrcpy-server", server_version="5.0.1"))
+        session = MirrorSession(mirror, "test-serial")
+        with patch.object(mirror, "_adb", side_effect=["", "29292", "", ""]) as adb, \
+             patch.object(session, "_chunks", return_value=iter(())), \
+             patch("backend.app.mobile_capture.subprocess.Popen") as launch:
+            session._run()
+        command = launch.call_args.args[0]
+        self.assertIn("audio=false", command)
+        self.assertIn("control=false", command)
+        self.assertIn("raw_stream=true", command)
+        self.assertEqual(len([word for word in command if word.startswith("scid=")][0].split("=")[1]), 8)
+        self.assertIn(("-s", "test-serial", "forward", "--remove", "tcp:29292"), [call.args for call in adb.call_args_list])
+        self.assertTrue(session.done.is_set())
+
+
+class MobileRouteTests(TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, {
+            "GEMINI_API_KEY": "test-key", "GEMINI_MODEL": "test-scout", "GEMINI_LIVE_MODEL": "test-live",
+        }))
+        directory = self.enterContext(TemporaryDirectory())
+        self.app = create_app(Path(directory) / "mobile.sqlite3")
+        self.client = self.enterContext(TestClient(self.app))
+        self.session = MirrorSession(self.app.state.mobile, "fake-android")
+        self.app.state.mobile.current = self.session
+        self.frame = self.session.frames.publish(artificial_frame(), monotonic())
+        self.root = f"/api/v1/mobile/sessions/{self.session.id}"
+
+    def test_android_capture_uses_the_same_scout_to_reviewer_workflow(self):
+        observations = '{"observations":[{"building_id":"town-hall","position":{"x":0.5,"y":0.46},"confidence":0.92}]}'
+        order = (
+            '{"entry":{"x":0.25,"y":0.86},"orders":['
+            '{"kind":"deploy","position":{"x":0.34,"y":0.7},"after_seconds":0,"cue":"Clear the outside corner.",'
+            '"unit":"Dragon","quantity":4},'
+            '{"kind":"spell","position":{"x":0.47,"y":0.59},"after_seconds":24,"cue":"When the group enters the core.",'
+            '"unit":"Rage","quantity":1}],"threats":["vision-1"]}'
+        )
+        with patch("backend.app.agents.gemini.genai.Client") as connect:
+            generate = connect.return_value.__enter__.return_value.models.generate_content
+            generate.side_effect = [SimpleNamespace(text=observations), SimpleNamespace(text=order)]
+            body = {"confirm_coverage": True, "frame": self.frame.sequence,
+                    "inventory": {"troops": {"Dragon": 4}, "spells": {"Rage": 1}}}
+            capture = self.client.post(self.root + "/capture", json=body)
+            self.assertEqual(capture.status_code, 200, capture.text[:300])
+            shot = cv2.imdecode(np.frombuffer(capture.content, dtype=np.uint8), cv2.IMREAD_COLOR)
+            self.assertEqual(shot.shape, self.frame.image.shape)
+            dashboard = self.client.get("/api/v1/runs/" + capture.headers["X-Clash-Run"] + "/dashboard").json()
+            self.assertEqual(dashboard["run"]["status"], "approved")
+            self.assertTrue(dashboard["run"]["result"]["advisory"])
+            self.assertEqual(dashboard["run"]["result"]["plan"]["orders"][1]["after_seconds"], 24)
+            self.assertEqual({event["stage"] for event in dashboard["activity"]["events"]},
+                             {"runner", "scout", "tactician", "critic", "reviewer"})
+            self.assertEqual(generate.call_count, 2)
+            scout_contents = generate.call_args_list[0].kwargs["contents"]
+            self.assertEqual(scout_contents[1].inline_data.data, capture.content)
+            self.assertNotIn("fake-android", str(dashboard))
+            duplicates = self.client.post(self.root + "/capture", json=body)
+            self.assertEqual(duplicates.status_code, 409)
+            self.assertEqual(generate.call_count, 2)
+        self.assertEqual(self.client.delete(self.root).status_code, 204)
+        self.assertEqual(self.client.get(self.root).json()["phase"], "DISCONNECTED")
+        self.assertEqual(self.client.post(self.root + "/capture", json={"confirm_coverage": True}).status_code, 409)
+
+    def test_live_route_relays_captions_and_pcm_from_configured_service(self):
+        class Coach:
+            async def run(self, session, plan, emit, audio):
+                await emit({"type": "status", "phase": "BATTLE_ACTIVE"})
+                await emit({"type": "caption", "text": "Hold the spell until the group enters the core.", "latency_ms": 30})
+                await audio(b"\x01\x00\x02\x00")
+
+        self.app.state.live_coach = Coach()
+        with self.client.websocket_connect(self.root + "/coach") as live:
+            self.assertEqual(live.receive_json()["phase"], "BATTLE_ACTIVE")
+            self.assertEqual(live.receive_json()["type"], "caption")
+            self.assertEqual(live.receive_bytes(), b"\x01\x00\x02\x00")
+
+    def test_rejects_advisory_orders_above_the_declared_inventory(self):
+        sights = '{"observations":[{"building_id":"town-hall","position":{"x":0.5,"y":0.5},"confidence":0.96}]}'
+        order = (
+            '{"entry":{"x":0.2,"y":0.8},"orders":[{"kind":"deploy","position":{"x":0.2,"y":0.8},'
+            '"cue":"Open from the side.","unit":"Dragon","quantity":9}],"threats":[]}'
+        )
+        with patch("backend.app.agents.gemini.genai.Client") as connect:
+            generate = connect.return_value.__enter__.return_value.models.generate_content
+            generate.side_effect = [SimpleNamespace(text=sights)] + [SimpleNamespace(text=order)] * 3
+            result = self.client.post(self.root + "/capture", json={
+                "confirm_coverage": True, "inventory": {"troops": {"Dragon": 4}},
+            })
+        self.assertEqual(result.status_code, 200)
+        state = self.client.get("/api/v1/runs/" + result.headers["X-Clash-Run"]).json()
+        self.assertEqual(state["status"], "rejected")
+        self.assertEqual(generate.call_count, 4)
+
+
+class LiveAdapterTests(IsolatedAsyncioTestCase):
+    async def test_samples_one_frame_and_relays_the_models_turn(self):
+        from backend.app.mobile_capture import AndroidMirror
+        mirror = MirrorSession(AndroidMirror(CaptureSettings()), "test-serial")
+        mirror.frames.publish(artificial_frame())
+        responses = asyncio.Queue()
+        sent = []
+        transcript = []
+        audio = []
+
+        class Session:
+            async def send_realtime_input(self, **modalities):
+                sent.append(modalities)
+                if "text" in modalities:
+                    turn = SimpleNamespace(parts=[SimpleNamespace(inline_data=SimpleNamespace(
+                        data=b"\x01\x00", mime_type="audio/pcm;rate=24000"))])
+                    content = SimpleNamespace(
+                        interrupted=False, model_turn=turn, output_transcription=SimpleNamespace(text="Use the opening."), turn_complete=True,
+                    )
+                    await responses.put(SimpleNamespace(server_content=content))
+
+            async def receive(self):
+                yield await responses.get()
+
+        async def emit(payload):
+            transcript.append(payload)
+            if payload["type"] == "turn_complete":
+                mirror.stop.set()
+
+        async def playback(data):
+            audio.append(data)
+
+        await asyncio.wait_for(LiveCoach("test-key", "test-live")._exchange(Session(), mirror, emit, playback), timeout=3)
+        self.assertEqual([list(message) for message in sent], [["video"], ["text"]])
+        self.assertEqual(sent[0]["video"].mime_type, "image/jpeg")
+        self.assertEqual(next(message for message in transcript if message["type"] == "caption")["text"], "Use the opening.")
+        self.assertEqual(audio, [b"\x01\x00"])

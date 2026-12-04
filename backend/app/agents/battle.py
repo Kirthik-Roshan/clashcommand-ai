@@ -5,7 +5,7 @@ from time import perf_counter
 from uuid import uuid4
 
 from ..contracts.game import AbilityPolicy, BuildingObservation, PlayerProfile, Point
-from ..contracts.runs import AttackPlan, BattleProposal, BattleResult, Callout, EventDetails, RunError, ValidationResult
+from ..contracts.runs import AttackPlan, BattleInventory, BattleProposal, BattleResult, Callout, EventDetails, RunError, ValidationResult
 from ..db import SqliteStore
 from ..game.attack import is_visible, validate_attack
 from ..game.simulation import load_fixture_simulation
@@ -21,6 +21,7 @@ def run_battle(
     store: SqliteStore, run_id: str, fixture: BattleFixture,
     scout: Callable[[], list[BuildingObservation]] | None = None,
     strategist: Strategist | None = None,
+    inventory: BattleInventory | None = None,
 ) -> None:
     store.start_run(run_id)
     try:
@@ -33,7 +34,7 @@ def run_battle(
             data={"source": "fixture" if scout is None else "model",
                   "observations": [item.model_dump(mode="json") for item in observations]},
         ))
-        if profile.source != "fixture":
+        if profile.source != "fixture" and inventory is None:
             store.finish_run(run_id, "needs_input", error=RunError(
                 code="CATALOG_REQUIRED", message="A verified troop catalog is required for this profile.",
             ))
@@ -45,7 +46,7 @@ def run_battle(
                 code="INSUFFICIENT_OBSERVATIONS", message="Upload a clearer screenshot with visible buildings.",
             ))
             return
-        if scout is not None:
+        if scout is not None and inventory is None:
             # Reserve deliberate overload for the reproducible offline rejection fixture.
             unit = next(iter(fixture.initial_plan.army))
             if unit not in profile.troop_levels:
@@ -63,7 +64,7 @@ def run_battle(
                 "army": {unit: min(plan.army[unit], capacity)},
                 "hero_ids": [hero for hero in profile.available_hero_ids if hero == "demo-hero"],
             })
-        _plan_battle(store, run_id, fixture, profile, observations, plan, strategist)
+        _plan_battle(store, run_id, fixture, profile, observations, plan, strategist, inventory)
     except GeminiScoutError as exc:
         store.finish_run(run_id, "failed", error=RunError(code=exc.code, message=str(exc)))
     except Exception:
@@ -91,6 +92,7 @@ def _plan_from_observations(plan: AttackPlan, observations: list[BuildingObserva
 def _plan_battle(
     store: SqliteStore, run_id: str, fixture: BattleFixture, profile: PlayerProfile,
     observations: list[BuildingObservation], plan: AttackPlan, strategist: Strategist | None,
+    inventory: BattleInventory | None,
 ) -> None:
     feedback = None
     for attempt in range(1, MAX_PROPOSALS + 1):
@@ -110,13 +112,16 @@ def _plan_battle(
         ))
 
         started = perf_counter()
-        validation = validate_attack(proposal, profile, observations, fixture.catalog)
+        validation = (
+            validate_attack(proposal, profile, observations, fixture.catalog) if inventory is None
+            else validate_attack(proposal, profile, observations, fixture.catalog, inventory)
+        )
         store.append_event(run_id, EventDetails(
             stage="critic", kind="validation_completed", attempt=attempt,
             duration_ms=(perf_counter() - started) * 1000, data=validation.model_dump(mode="json"),
         ))
         if validation.passed:
-            _publish_reviewed_plan(store, proposal, validation, observations, profile, fixture)
+            _publish_reviewed_plan(store, proposal, validation, observations, profile, fixture, inventory is not None)
             return
         if attempt == MAX_PROPOSALS:
             break
@@ -137,7 +142,7 @@ def _plan_battle(
 
 def _publish_reviewed_plan(
     store: SqliteStore, proposal: BattleProposal, validation: ValidationResult, observations: list[BuildingObservation],
-    profile: PlayerProfile, fixture: BattleFixture,
+    profile: PlayerProfile, fixture: BattleFixture, advisory: bool,
 ) -> None:
     started = perf_counter()
     approved = (
@@ -152,7 +157,7 @@ def _publish_reviewed_plan(
     ))
     if not approved:
         raise ValueError("Validation must match the reviewed proposal and snapshot")
-    alternative = _validate_alternate_entry(store, proposal, observations, profile, fixture)
+    alternative = None if advisory else _validate_alternate_entry(store, proposal, observations, profile, fixture)
     contingency = None
     if proposal.plan.hero_ids:
         scenario = load_fixture_simulation()
@@ -163,7 +168,7 @@ def _publish_reviewed_plan(
         result=BattleResult(
             kind="battle", proposal_id=proposal.id, observations=observations, plan=proposal.plan,
             alternate_entry=alternative,
-            contingency=contingency,
+            contingency=contingency, advisory=advisory,
         ),
     )
 

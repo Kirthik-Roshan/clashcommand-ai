@@ -1,3 +1,4 @@
+import asyncio
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -20,10 +21,13 @@ from .game.simulation import (
     SimulationFinished, SimulationStep, SimulationStore, SimulationView, SpellUnavailable, StaleSimulation, load_fixture_simulation,
 )
 from .contracts.game import PlayerProfile, VillageState
-from .contracts.runs import BattleResult, EventsPage, RunCreated, RunDashboard, RunView
+from .contracts.runs import BattleInventory, BattleResult, BattleRunRequest, EventsPage, RunCreated, RunDashboard, RunView
 from .demo_setup import DemoArmySettings, DemoVillageSettings
 from .db import RecordNotFound, SqliteStore, StaleSnapshot
-from .submission import RunSubmission, check_screenshot, parse_submission, request_adapter
+from .mobile_api import router as mobile_router
+from .mobile_capture import AndroidMirror, CaptureSettings
+from .mobile_live import LiveCoach
+from .submission import RunSubmission, Screenshot, check_screenshot, parse_submission, request_adapter
 
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / "frontend" / "dist"
@@ -57,8 +61,22 @@ def create_app(database_path: Path | None = None) -> FastAPI:
         key = setting("GEMINI_API_KEY") or setting("GOOGLE_API_KEY")
         model = setting("GEMINI_MODEL")
         application.state.scout = GeminiScout(key, model) if key and model else None
+        live_model = setting("GEMINI_LIVE_MODEL")
+        application.state.live_coach = LiveCoach(key, live_model) if key and live_model else None
+        application.state.mobile = AndroidMirror(CaptureSettings(
+            adb=setting("ADB_PATH", "adb"), server=setting("SCRCPY_SERVER"),
+            server_version=setting("SCRCPY_VERSION"), tesseract=setting("TESSERACT_PATH", "tesseract"),
+            ocr_language=setting("SCOUT_OCR_LANGUAGE", "eng"),
+            stable_seconds=float(setting("SCOUT_STABLE_SECONDS", "1.2")),
+            motion_limit=float(setting("SCOUT_MOTION_LIMIT", "3.0")),
+            sharpness_floor=float(setting("SCOUT_SHARPNESS_FLOOR", "25")),
+            cooldown=float(setting("SCOUT_CAPTURE_COOLDOWN", "10")),
+        ))
         store.fail_interrupted_runs()
-        yield
+        try:
+            yield
+        finally:
+            await asyncio.to_thread(application.state.mobile.close)
 
     app = FastAPI(
         title="ClashCommand AI", version="1.0", lifespan=lifespan,
@@ -66,6 +84,31 @@ def create_app(database_path: Path | None = None) -> FastAPI:
         telemetry={"tracing": False, "metrics": False, "logs": False},
     )
 
+    app.include_router(mobile_router)
+    app.state.get_run = store.get_run
+
+    def queue_scout(request: BattleRunRequest, screenshot: Screenshot, tasks: BackgroundTasks, application: FastAPI) -> RunCreated:
+        scout: GeminiScout | None = application.state.scout
+        if scout is None:
+            raise HTTPException(status_code=503, detail={
+                "code": "GEMINI_NOT_CONFIGURED", "message": "Set GEMINI_API_KEY and GEMINI_MODEL before starting the API.",
+            })
+        inventory = None
+        strategist = None
+        if request.strategy == "advisory":
+            inventory = request.inventory or BattleInventory()
+            strategist = partial(scout.advise, screenshot.content, screenshot.media_type, inventory)
+        elif request.strategy == "gemini":
+            strategist = scout.propose
+        check_screenshot(screenshot)
+        fixture: BattleFixture = application.state.battle_fixture
+        version = fixture.catalog.version if inventory is None else "declared-inventory-v1"
+        created = store.create_run(request, version)
+        tasks.add_task(run_battle, store, created.run_id, fixture,
+                       partial(scout.inspect, screenshot.content, screenshot.media_type), strategist, inventory)
+        return created
+
+    app.state.queue_scout = queue_scout
     built = (FRONTEND / "assets").is_dir()
     if built:
         app.mount("/assets", StaticFiles(directory=FRONTEND / "assets"), name="assets")
@@ -220,17 +263,7 @@ def create_app(database_path: Path | None = None) -> FastAPI:
             raise HTTPException(status_code=422, detail={
                 "code": "IMAGE_REQUIRED", "message": "Send Gemini battle metadata and an image as multipart form data.",
             })
-        scout: GeminiScout | None = http_request.app.state.scout
-        if scout is None:
-            raise HTTPException(status_code=503, detail={
-                "code": "GEMINI_NOT_CONFIGURED", "message": "Set GEMINI_API_KEY and GEMINI_MODEL before starting the API.",
-            })
-        check_screenshot(screenshot)
-        created = store.create_run(request, fixture.catalog.version)
-        tasks.add_task(run_battle, store, created.run_id, fixture,
-                       partial(scout.inspect, screenshot.content, screenshot.media_type),
-                       scout.propose if request.strategy == "gemini" else None)
-        return created
+        return queue_scout(request, screenshot, tasks, http_request.app)
 
     @app.get("/api/v1/runs/{run_id}")
     def get_run(run_id: str) -> RunView:
