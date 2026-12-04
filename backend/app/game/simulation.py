@@ -6,9 +6,11 @@ from uuid import uuid4
 
 from pydantic import Field
 
+from ..contracts.runs import AttackPlan
 from ..contracts.game import AbilityPolicy, BattleActor, BattleEvent, BattleState, Contract, Count, Identifier, Point, UseAbilityAction, Version
 from .catalog import FIXTURE_DATA
 from .reaction import AbilityDecision, evaluate_ability
+from .recovery import RecoveryCritic, RecoveryView, checkpoints, recover_simulation
 
 
 class SimulationScenario(Contract):
@@ -47,6 +49,7 @@ class SimulationView(Contract):
     policy: AbilityPolicy | None = None
     decision: AbilityDecision | None = None
     decision_ms: float | None = None
+    recovery: RecoveryView = Field(default_factory=RecoveryView)
 
 
 class StaleSimulation(ValueError):
@@ -80,6 +83,7 @@ def _field(state: BattleState, scenario: SimulationScenario, defense_hp: int) ->
 
 def _advance(
     previous: SimulationView, scenario: SimulationScenario, auto_decide: bool, inject_damage: bool, cast_spell: bool,
+    validate: RecoveryCritic | None,
 ) -> SimulationView:
     state = previous.state
     if cast_spell and not state.inventory.get("demo-spell", 0):
@@ -108,6 +112,8 @@ def _advance(
                                   value=20, **event_fields))
     actions = []
     decision = None
+    reviewed_ability = None
+    observed_state = next_state
     decision_ms = None
     policy = previous.policy or AbilityPolicy(actor_id=hero_id, hp_threshold=scenario.ability_threshold)
     threshold = policy.hp_threshold
@@ -116,9 +122,10 @@ def _advance(
                              actor_id=hero_id, value=hp, confidence=1.0, **event_fields)
         events.append(low_hp)
         action = None
+        start = perf_counter()
+        reviewed_ability = evaluate_ability(next_state, low_hp, policy)
         if auto_decide:
-            start = perf_counter()
-            decision = evaluate_ability(next_state, low_hp, policy)
+            decision = reviewed_ability
             action = decision.action
             decision_ms = (perf_counter() - start) * 1000
         if action is not None:
@@ -131,9 +138,11 @@ def _advance(
 
     defense_hp = next(unit.hp for unit in previous.field if unit.role == "defense")
     defense_hp = max(0, defense_hp - (8 if next_state.tick >= 2 and hp > 0 else 0) - (20 if cast_spell else 0))
-    return SimulationView(scenario_id=scenario.id, state=next_state, events=events, actions=actions,
+    finished = hp == 0 or remaining == 0 or defense_hp == 0
+    recovery = recover_simulation(previous.recovery, observed_state, events, reviewed_ability, validate, finished)
+    return SimulationView(scenario_id=scenario.id, state=next_state, events=events, actions=actions, recovery=recovery,
                           field=_field(next_state, scenario, defense_hp),
-                          finished=hp == 0 or remaining == 0 or defense_hp == 0,
+                          finished=finished,
                           policy=policy, decision=decision, decision_ms=decision_ms)
 
 
@@ -148,24 +157,32 @@ class SimulationStore:
         self._default = scenario.id
         self._runs: dict[str, SimulationView] = {}
         self._lock = Lock()
+        self._critics: dict[str, RecoveryCritic] = {}
 
-    def create(self, scenario_id: str | None = None, policy: AbilityPolicy | None = None) -> SimulationView:
+    def create(self, scenario_id: str | None = None, policy: AbilityPolicy | None = None,
+               plan: AttackPlan | None = None, validate: RecoveryCritic | None = None) -> SimulationView:
         scenario = self._scenarios[scenario_id or self._default]
         state = BattleState(
             id=uuid4().hex, version=1, tick=0, remaining_seconds=scenario.duration_seconds,
             actors={scenario.hero_id: BattleActor(hp=scenario.starting_hp, ability_available=True)}, inventory={"demo-spell": 1},
         )
         view = SimulationView(scenario_id=scenario.id, state=state, field=_field(state, scenario, 55),
+                              recovery=checkpoints(plan, simulation=True),
                               policy=policy or AbilityPolicy(actor_id=scenario.hero_id, hp_threshold=scenario.ability_threshold))
         with self._lock:
             if len(self._runs) >= 128:
-                del self._runs[next(iter(self._runs))]
+                oldest = next(iter(self._runs))
+                del self._runs[oldest]
+                self._critics.pop(oldest, None)
+            if validate is not None:
+                self._critics[state.id] = validate
             self._runs[state.id] = view
         return view
 
     def remove(self, run_id: str) -> None:
         with self._lock:
             self._runs.pop(run_id, None)
+            self._critics.pop(run_id, None)
 
     def get(self, run_id: str) -> SimulationView:
         with self._lock:
@@ -181,6 +198,7 @@ class SimulationStore:
                 raise StaleSimulation(current.state.version)
             if current.finished:
                 raise SimulationFinished
-            updated = _advance(current, self._scenarios[current.scenario_id], auto_decide, inject_damage, cast_spell)
+            updated = _advance(current, self._scenarios[current.scenario_id], auto_decide, inject_damage, cast_spell,
+                               self._critics.get(run_id))
             self._runs[run_id] = updated
             return updated
