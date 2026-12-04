@@ -1,0 +1,19 @@
+{
+  "version": "demo-v1",
+  "source": "fixture",
+  "source_ref": "Synthetic ClashCommand village demo. Costs and times are illustrative.",
+  "upgrades": {
+    "demo-hero-02": {
+      "target_id": "demo-hero", "from_level": 1, "to_level": 2, "slot_kind": "builder",
+      "duration_seconds": 14400, "cost": {"gold": 10}, "hero": true
+    },
+    "demo-building-02": {
+      "target_id": "demo-building", "from_level": 1, "to_level": 2, "slot_kind": "builder",
+      "duration_seconds": 7200, "cost": {"gold": 100}
+    },
+    "demo-troop-02": {
+      "target_id": "demo-troop", "from_level": 1, "to_level": 2, "slot_kind": "lab",
+      "duration_seconds": 3600, "cost": {"elixir": 150}
+    }
+  }
+}

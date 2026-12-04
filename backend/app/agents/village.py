@@ -6,13 +6,14 @@ from uuid import uuid4
 from ..contracts.game import VillageState
 from ..contracts.runs import DeferredUpgrade, EventDetails, RunError, VillageProposal, VillageResult
 from ..db import SqliteStore
-from .village_fixture import WAR_ISSUE, VillageFixtureCatalog, schedule_fixture_upgrades, validate_fixture_schedule
+from ..game.catalog import UpgradeCatalog
+from ..game.upgrades import WAR_ISSUE, schedule_upgrades, validate_schedule
 
 logger = logging.getLogger(__name__)
 MAX_PROPOSALS = 3
 
 
-def run_fixture_village(store: SqliteStore, run_id: str, catalog: VillageFixtureCatalog) -> None:
+def run_fixture_village(store: SqliteStore, run_id: str, catalog: UpgradeCatalog) -> None:
     store.start_run(run_id)
     try:
         pinned = store.get_run(run_id).input
@@ -30,16 +31,16 @@ def run_fixture_village(store: SqliteStore, run_id: str, catalog: VillageFixture
         ))
 
 
-def _propose_schedule(store: SqliteStore, run_id: str, village: VillageState, catalog: VillageFixtureCatalog) -> None:
+def _propose_schedule(store: SqliteStore, run_id: str, village: VillageState, catalog: UpgradeCatalog) -> None:
     blocked: dict[str, str] = {}
     for attempt in range(1, MAX_PROPOSALS + 1):
         started = perf_counter()
         ranked = [upgrade_id for upgrade_id in village.candidate_ids if upgrade_id not in blocked]
-        plan = schedule_fixture_upgrades(village, ranked, catalog)
+        plan = schedule_upgrades(village, ranked, catalog)
         plan.deferred.extend(DeferredUpgrade(upgrade_id=key, reason_code=reason) for key, reason in blocked.items())
         store.append_event(run_id, EventDetails(
             stage="economy", kind="tool_completed", attempt=attempt,
-            duration_ms=(perf_counter() - started) * 1000, data={"tool": "schedule_fixture_upgrades"},
+            duration_ms=(perf_counter() - started) * 1000, data={"tool": "schedule_upgrades"},
         ))
         proposal = VillageProposal(
             id=uuid4().hex, run_id=run_id, kind="village", attempt=attempt, input_version=village.version,
@@ -51,7 +52,7 @@ def _propose_schedule(store: SqliteStore, run_id: str, village: VillageState, ca
         ))
 
         started = perf_counter()
-        validation = validate_fixture_schedule(proposal, village, catalog)
+        validation = validate_schedule(proposal, village, catalog)
         store.append_event(run_id, EventDetails(
             stage="reviewer", kind="validation_completed", attempt=attempt,
             duration_ms=(perf_counter() - started) * 1000, data=validation.model_dump(mode="json"),

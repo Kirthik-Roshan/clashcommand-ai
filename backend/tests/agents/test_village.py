@@ -6,7 +6,8 @@ from tempfile import TemporaryDirectory
 
 from fastapi.testclient import TestClient
 
-from backend.app.agents.village_fixture import load_village_catalog, schedule_fixture_upgrades, validate_fixture_schedule
+from backend.app.game.catalog import load_fixture_upgrade_catalog
+from backend.app.game.upgrades import schedule_upgrades, validate_schedule
 from backend.app.contracts.game import TimeWindow, VillageState
 from backend.app.contracts.runs import VillageProposal
 from backend.app.db import SqliteStore
@@ -61,13 +62,13 @@ class VillageWorkflowTests(unittest.TestCase):
 
     def test_independent_checker_rejects_occupied_slot_and_wrong_cost(self):
         state = self.store.get_village("village-01")
-        catalog = load_village_catalog()
-        plan = schedule_fixture_upgrades(state, ["demo-building-02"], catalog)
+        catalog = load_fixture_upgrade_catalog()
+        plan = schedule_upgrades(state, ["demo-building-02"], catalog)
         plan.scheduled[0] = plan.scheduled[0].model_copy(update={"slot_id": "builder-2", "cost": {"gold": 0}})
         proposal = VillageProposal(
             id="candidate", run_id="test", attempt=1, input_version=1, created_at=state.as_of,
             kind="village", plan=plan,
         )
-        outcome = validate_fixture_schedule(proposal, state, catalog)
+        outcome = validate_schedule(proposal, state, catalog)
         self.assertFalse(outcome.passed)
         self.assertEqual({issue.code for issue in outcome.issues}, {"SLOT_UNAVAILABLE", "CATALOG_MISMATCH"})
