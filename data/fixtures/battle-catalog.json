@@ -1,0 +1,7 @@
+{
+  "version": "demo-v1",
+  "source": "fixture",
+  "source_ref": "Synthetic ClashCommand battle demo. Values are illustrative.",
+  "troop_slots": {"demo-troop": 1},
+  "spell_slots": {"demo-spell": 1}
+}

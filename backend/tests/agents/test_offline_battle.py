@@ -119,14 +119,14 @@ class OfflineBattleTests(unittest.TestCase):
                 )],
             )
 
-        with patch("backend.app.agents.battle.validate_fixture_attack", side_effect=reject) as validator:
+        with patch("backend.app.agents.battle.validate_attack", side_effect=reject) as validator:
             result, _ = self.run_battle()
         self.assertEqual(result["status"], "rejected")
         self.assertEqual(validator.call_count, 3)
 
     def test_unexpected_tool_error_finishes_the_run(self):
         with (
-            patch("backend.app.agents.battle.validate_fixture_attack", side_effect=RuntimeError("test failure")),
+            patch("backend.app.agents.battle.validate_attack", side_effect=RuntimeError("test failure")),
             self.assertLogs("backend.app.agents.battle", level="ERROR"),
         ):
             result, path = self.run_battle()
