@@ -5,7 +5,7 @@ import { type PointObservation, type Plan, type Snapshot, getError, title } from
 import { type Inventory, mirrorUrl, useAndroid, useLiveCoach } from './android';
 import { Badge, Empty, ErrorNote, Panel, ReviewList, RunBadge } from './ui';
 
-export type ScoutSource = { file: Blob; url: string; label: string; type: 'upload' | 'android' };
+export type ScoutSource = { file: Blob; url: string; label: string; type: 'upload' | 'android' | 'automatic' };
 type Mobile = ReturnType<typeof useAndroid>;
 
 const stateLabels: Record<string, string> = {
@@ -30,13 +30,13 @@ function parseInventory(value: string): Record<string, number> {
 }
 
 export function WarRoom({
-  source, snapshot, mobile, onImage, onAnalyze, onCaptured, busy, configured, retry, openLog,
+  source, snapshot, mobile, onImage, onAnalyze, onCaptured, busy, configured, retry, openLog, scoutImageError,
 }: {
   source?: ScoutSource; snapshot?: Snapshot; mobile: Mobile; busy: boolean; configured: boolean | null;
   onImage: (file: Blob, name: string, source: ScoutSource['type']) => void;
   onAnalyze: (file: Blob, inventory: Inventory) => Promise<void>;
   onCaptured: (file: Blob, runId?: string) => Promise<void>;
-  retry?: () => void; openLog: () => void;
+  retry?: () => void; openLog: () => void; scoutImageError: string;
 }) {
   const [troops, setTroops] = useState('');
   const [spells, setSpells] = useState('');
@@ -45,6 +45,7 @@ export function WarRoom({
   const [error, setError] = useState('');
   const [muted, setMuted] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  const [confirmedImage, setConfirmedImage] = useState<string>();
   const [working, setWorking] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const region = useId();
@@ -59,7 +60,8 @@ export function WarRoom({
   const approved = result?.plan;
   const phase = live.phase || (live.status === 'active' ? 'BATTLE_ACTIVE' : session?.phase ?? 'DISCONNECTED');
   const scoutPhase = busy ? 'ANALYZING' : approved ? 'STRATEGY_READY' : source ? 'BASE_CAPTURED' : session?.phase ?? 'DISCONNECTED';
-  const automaticCandidate = Boolean(session?.auto && session.coverage === 'confirmation_required');
+  const autoSource = source?.type === 'automatic';
+  const snapshots = session?.transport === 'snapshots';
   const authorized = mobile.devices.filter(({ state }) => state === 'device');
   const preferredDevice = authorized.find(({ serial }) => serial === device) ?? authorized[0];
   const controlBusy = busy || working;
@@ -76,7 +78,7 @@ export function WarRoom({
   function capture(reanalyze = false) {
     if (!confirm) { setError('Confirm that the whole base is visible before capturing.'); return; }
     void submit(async () => {
-      const frame = await mobile.capture(inventory(), { automatic: automaticCandidate, reanalyze, analyze: configured === true });
+      const frame = await mobile.capture(inventory(), { reanalyze, analyze: configured === true });
       setConfirm(false);
       await onCaptured(frame.file, frame.runId);
     });
@@ -106,39 +108,44 @@ export function WarRoom({
             <div className="reticle" aria-hidden="true"><Crosshair size={32}/></div>
             <div><strong>No scout image yet</strong><p>Open an enemy base with Scout in the game, or upload a screenshot.</p></div>
           </div>}
+        {autoSource && !approved && <label className="check map-option">
+          <input type="checkbox" checked={confirmedImage === source.url} onChange={(event) => setConfirmedImage(event.target.checked ? source.url : undefined)}/>
+          The full base is visible in this screenshot.
+        </label>}
         <div className="media-toolbar">
           <button className="button" onClick={() => input.current?.click()} disabled={controlBusy}><FileUp size={17}/> Upload screenshot</button>
           <input type="file" hidden ref={input} aria-label="Base screenshot" accept="image/png,image/jpeg"
             onChange={(event) => { upload(event.target.files?.[0]); event.target.value = ''; }}/>
-          {source && <button className="button primary" disabled={!configured || controlBusy} onClick={() => void submit(() => onAnalyze(source.file, inventory()))}>
+          {source && <button className="button primary" disabled={!configured || controlBusy || (autoSource && confirmedImage !== source.url)}
+            onClick={() => void submit(() => onAnalyze(source.file, inventory()))}>
             <Crosshair size={17}/>{busy ? 'Analyzing…' : approved ? 'Analyze again' : 'Analyze screenshot'}</button>}
           {observations.length > 0 && source && <label className="check map-option"><input type="checkbox" checked={showDefenses}
             onChange={(event) => setShowDefenses(event.target.checked)}/> Defenses</label>}
         </div>
         {online && <div className="scout-sync">
           <div className="scout-sync-head"><b><Frame size={17}/> Scout capture</b>
-            <label className="check"><input type="checkbox" checked={session.auto} disabled={mobile.changing} onChange={(event) => void mobile.setScouting(event.target.checked)}/> Automatic scouting</label></div>
+            <label className="check"><input type="checkbox" checked={session.auto} disabled={mobile.changing} onChange={(event) => void mobile.setScouting(event.target.checked)}/> Automatic screenshots</label></div>
           <div className="signal-row">
             <span>Screen <b>{stateLabels[session.screen]}</b></span>
             <span>Frame <b>{!session.frame ? 'Waiting' : session.quality ? 'Clear' : 'Check focus'}</b></span>
             <span>Camera <b>{session.stable ? 'Stable' : 'Moving'}</b></span>
           </div>
           {session.auto && session.screen !== 'SCOUTING' && <p className="small muted">
-            {session.ocr ? 'Open the English Scout screen in the game.' : 'Local screen recognition needs Tesseract.'}{' '}
+            {session.ocr ? 'Open the Scout screen in the game to capture automatically.' : 'Local screen recognition is unavailable.'}{' '}
             <button className="text-action" onClick={() => void mobile.setScouting(true, true)} disabled={mobile.changing}>I’m on the Scout screen</button>
           </p>}
           {liveFrame && <div className="capture-confirm">
             <label className="check"><input type="checkbox" checked={confirm} onChange={(event) => setConfirm(event.target.checked)}/>
-              {automaticCandidate ? 'Stable Scout frame found. I can see the whole enemy base.' : 'I can see the whole enemy base.'}</label>
+              The full base is visible in the live preview.</label>
             <div className="toolbar">
               <button className="button primary" onClick={() => capture()} disabled={!confirm || controlBusy}><ScanLine size={17}/>
-                {configured ? automaticCandidate ? 'Confirm & analyze' : 'Capture & analyze' : 'Capture image'}</button>
+                {configured ? 'Capture & analyze' : 'Capture image'}</button>
               {session.duplicate && <button className="button" onClick={() => capture(true)} disabled={!confirm || controlBusy}>Reanalyze this base</button>}
             </div>
           </div>}
         </div>}
         {!configured && configured !== null && <p className="media-note"><ShieldCheck size={15}/> Connect Gemini in the local configuration to create attack orders.</p>}
-        {error && <ErrorNote message={error}/>}
+        {(error || scoutImageError) && <ErrorNote message={error || scoutImageError}/>}
         {snapshot?.run.error && <ErrorNote message={snapshot.run.error.message}/>}
         {retry && <button className="button" onClick={retry}>Resume checking this run</button>}
       </div>
@@ -146,10 +153,10 @@ export function WarRoom({
 
     <section className="instrument battle-field" aria-labelledby={region + '-live'}>
       <header className="instrument-head"><div><div className="instrument-title"><Radio size={21}/><h2 id={region + '-live'}>Live Battle</h2></div>
-        <p>Read-only Android mirror</p></div><Badge tone={liveFrame ? 'success' : 'neutral'}>{liveFrame ? 'Connected' : online ? 'Connecting' : 'Offline'}</Badge></header>
+        <p>Read-only Android mirror</p></div><Badge tone={liveFrame ? 'success' : 'neutral'}>{liveFrame ? snapshots ? 'USB snapshots' : 'Connected' : online ? 'Connecting' : 'Offline'}</Badge></header>
       <div className="instrument-body">
         <div className={`viewport ${liveFrame ? 'mirror-viewport' : 'viewport-empty'}`}>
-          {liveFrame ? <img src={mirrorUrl(session.id)} alt="Live Android video" onError={() => setError('The Android mirror stopped receiving video. Reconnect the device.')}/>
+          {liveFrame ? <img src={mirrorUrl(session.id)} alt={snapshots ? 'Latest Android USB snapshot' : 'Live Android video'} onError={() => setError('The Android mirror stopped receiving video. Reconnect the device.')}/>
             : <><div className="reticle phone-reticle" aria-hidden="true"><Smartphone size={29}/></div>
               <div><strong>{online ? 'Waiting for video' : 'Connect your Android'}</strong><p>{online ? 'Unlock the phone to start mirroring.' : 'Connect by USB and approve debugging on the phone.'}</p></div></>}
         </div>
@@ -170,10 +177,12 @@ export function WarRoom({
             onClick={() => { if (preferredDevice) void mobile.connect(preferredDevice.serial); }}><Smartphone size={17}/> Connect Android</button>
           <button className="button" onClick={() => void mobile.refreshDevices()} disabled={mobile.scanning}>{mobile.scanning ? 'Scanning…' : 'Scan USB'}</button>
         </div>}
+        {online && session.notice && <p className="media-note" role="status">{session.notice}</p>}
         {online && !mobile.liveConfigured && <p className="media-note"><Headphones size={15}/> Set GEMINI_LIVE_MODEL to enable live coaching.</p>}
         {online && mobile.liveConfigured && live.status === 'idle' && <p className="media-note"><ShieldCheck size={15}/> Coaching shares sampled battle frames with Gemini.</p>}
         {!online && mobile.devices.some(({ state }) => state === 'unauthorized') && <p className="media-note">Approve the USB debugging prompt on your phone, then scan again.</p>}
-        {!online && mobile.deviceIssue && <p className="media-note">{mobile.deviceIssue}</p>}
+        {!online && mobile.devices.some(({ state }) => state === 'offline') && <p className="media-note">Android is offline. Unlock it, reconnect the cable, and scan again.</p>}
+        {!online && mobile.deviceIssue && <p className="media-note" role="status">{mobile.deviceIssue}</p>}
         {(mobile.error || session?.error) && <ErrorNote message={mobile.error || session?.error || ''}/>}
       </div>
     </section>
@@ -231,7 +240,7 @@ function ScoutMap({ source, plan, observations, selected, select, failed }: {
           style={marker(observation.position.x, observation.position.y)}/>] : [])}
       </div>}
     </div>
-    <figcaption><span>{source.type === 'android' ? 'Android capture' : 'Uploaded screenshot'} <span aria-hidden="true">·</span> {source.label}</span>
+    <figcaption><span>{source.type === 'android' ? 'Android capture' : source.type === 'automatic' ? 'Automatic Scout screenshot' : 'Uploaded screenshot'} <span aria-hidden="true">·</span> {source.label}</span>
       {plan && <span className="map-key"><i/> Entry & deployment <b/> Spell</span>}</figcaption>
   </figure>;
 }

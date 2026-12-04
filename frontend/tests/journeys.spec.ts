@@ -37,6 +37,24 @@ test('War Room opens directly with one scout field and one live field at desktop
   expect(errors).toEqual([]);
 });
 
+test('Scan USB reports an empty scan and recognizes a phone after authorization', async ({ page }) => {
+  let devices: { serial: string; state: string; name: string }[] = [];
+  await page.route('**/api/v1/mobile/devices', (route) => route.fulfill({
+    json: { devices, error: null, scout_configured: false, live_configured: false },
+  }));
+  await page.goto('/');
+  await expect(page.getByRole('status').getByText('No Android device found.', { exact: false })).toBeVisible();
+  const connect = page.getByRole('button', { name: 'Connect Android' });
+  await expect(connect).toBeDisabled();
+  devices = [{ serial: 'test-serial', state: 'unauthorized', name: 'Test phone' }];
+  await page.getByRole('button', { name: 'Scan USB' }).click();
+  await expect(page.getByText('Approve the USB debugging prompt', { exact: false })).toBeVisible();
+  await expect(connect).toBeDisabled();
+  devices[0].state = 'device';
+  await page.getByRole('button', { name: 'Scan USB' }).click();
+  await expect(connect).toBeEnabled();
+});
+
 test('screenshot upload sends advisory request and placement stays aligned on resize', async ({ page }) => {
   await page.route('**/api/v1/config', (route) => route.fulfill({ json: { gemini_configured: true } }));
   await page.route('**/api/v1/runs', async (route) => {
@@ -69,12 +87,14 @@ test('screenshot upload sends advisory request and placement stays aligned on re
   await expect(page.getByRole('button', { name: /Spell placement/ })).toHaveAttribute('aria-pressed', 'true');
 });
 
-test('Android preview, confirmed automatic capture, callouts and disconnect share the War Room', async ({ page }) => {
-  let automatic = false;
+test('Android preview, automatic local screenshot, callouts and disconnect share the War Room', async ({ page }) => {
+  let automatic = true;
   let connected = false;
+  let scoutFrame: number | null = null;
+  let analysisRequests = 0;
   const state = () => ({ id: 'android-test', auto: automatic, ocr: true, error: null, phase: !connected ? 'DISCONNECTED'
-    : automatic ? 'WAITING_FOR_FULL_BASE' : 'SCOUTING', screen: 'SCOUTING', frame: 36, stable: true,
-    quality: true, duplicate: false, coverage: automatic ? 'confirmation_required' : 'unknown', width: 1280, height: 720 });
+    : scoutFrame ? 'BASE_CAPTURED' : 'SCOUTING', screen: 'SCOUTING', frame: 36, stable: true, auto_snapshot: scoutFrame,
+    transport: 'video', notice: null, quality: true, duplicate: false, width: 1280, height: 720 });
   await page.route('**/api/v1/config', (route) => route.fulfill({ json: { gemini_configured: true } }));
   await page.route('**/api/v1/mobile/devices', (route) => route.fulfill({
     json: { devices: [{ serial: 'mock-android', state: 'device', name: 'Test Android' }], error: null, scout_configured: true, live_configured: true },
@@ -89,12 +109,12 @@ test('Android preview, confirmed automatic capture, callouts and disconnect shar
     return route.fulfill({ json: state() });
   });
   await page.route('**/api/v1/mobile/sessions/android-test/video', (route) => route.fulfill({ contentType: 'image/png', body: tiny }));
-  await page.route('**/api/v1/mobile/sessions/android-test/capture', async (route) => {
-    const payload = route.request().postDataJSON();
-    expect(payload.confirm_coverage).toBe(true);
-    expect(payload.automatic).toBe(true);
-    expect(payload.frame).toBe(36);
-    await route.fulfill({ body: tiny, contentType: 'image/png', headers: { 'X-Clash-Run': 'test-scout' } });
+  await page.route('**/api/v1/mobile/sessions/android-test/scout-image/36', (route) => route.fulfill({ contentType: 'image/png', body: tiny }));
+  await page.route('**/api/v1/runs', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    analysisRequests += 1;
+    expect(route.request().postData()).toContain('"strategy":"advisory"');
+    await route.fulfill({ status: 202, json: { run_id: 'test-scout' } });
   });
   await page.route('**/api/v1/runs/test-scout/dashboard*', (route) => route.fulfill({ json: mockResult }));
   await page.routeWebSocket('**/api/v1/mobile/sessions/android-test/coach*', (socket) => {
@@ -109,11 +129,15 @@ test('Android preview, confirmed automatic capture, callouts and disconnect shar
   await page.goto('/');
   await page.getByRole('button', { name: 'Connect Android' }).click();
   await expect(page.getByRole('img', { name: 'Live Android video' })).toBeVisible();
-  await page.getByLabel('Automatic scouting').check();
-  await expect(page.getByRole('button', { name: 'Confirm & analyze' })).toBeDisabled();
-  await page.getByLabel('Stable Scout frame found. I can see the whole enemy base.').check();
-  await page.getByRole('button', { name: 'Confirm & analyze' }).click();
+  await expect(page.getByLabel('Automatic screenshots')).toBeChecked();
+  await expect(page.getByRole('img', { name: 'Selected enemy base screenshot' })).toHaveCount(0);
+  scoutFrame = 36;
   await expect(page.getByRole('img', { name: 'Selected enemy base screenshot' })).toHaveCount(1);
+  await expect(page.getByText('Automatic Scout screenshot')).toBeVisible();
+  expect(analysisRequests).toBe(0);
+  await expect(page.getByRole('button', { name: 'Analyze screenshot' })).toBeDisabled();
+  await page.getByLabel('The full base is visible in this screenshot.').check();
+  await page.getByRole('button', { name: 'Analyze screenshot' }).click();
   await expect(page.getByRole('button', { name: 'Recommended entry' })).toBeVisible();
   await page.getByLabel('Cloud sampling', { exact: true }).selectOption('fixed');
   await page.getByRole('button', { name: 'Start live coaching' }).click();

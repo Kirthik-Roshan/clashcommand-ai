@@ -11,7 +11,7 @@ from pydantic import Field, StringConstraints
 from .contracts.game import Contract
 from .contracts.runs import BattleInventory, BattleResult, BattleRunRequest, RunView
 from .db import RecordNotFound
-from .mobile_capture import CaptureError, MirrorSession
+from .mobile_capture import CaptureError, Frame, MirrorSession
 from .submission import Screenshot
 
 router = APIRouter(prefix="/api/v1/mobile")
@@ -81,8 +81,7 @@ def disconnect(session_id: str, request: Request) -> Response:
 def scout_settings(session_id: str, body: ScoutSettings, request: Request) -> dict:
     session = _session(request, session_id)
     session.auto = body.automatic
-    with session.frames.lock:
-        session.frames.scout_confirmed = body.manual_scout
+    session.frames.set_manual_scout(body.automatic and body.manual_scout)
     return session.view()
 
 
@@ -106,6 +105,20 @@ async def video(session_id: str, request: Request) -> StreamingResponse:
                              headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
+@router.get("/sessions/{session_id}/scout-image/{sequence}", response_class=Response)
+def scout_image(session_id: str, sequence: int, request: Request) -> Response:
+    session = _session(request, session_id)
+    frame = session.frames.automatic_image(sequence)
+    if frame is None or session.stop.is_set():
+        raise HTTPException(404, detail={"code": "SCOUT_IMAGE_UNAVAILABLE", "message": "This Scout screenshot is unavailable."})
+    return Response(content=scout_jpeg(frame), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+def scout_jpeg(frame: Frame) -> bytes:
+    content = frame.jpeg(96)
+    return frame.jpeg(89) if len(content) > 5 * 1024 * 1024 else content
+
+
 @router.post("/sessions/{session_id}/capture", response_class=Response)
 def capture(session_id: str, options: CaptureRequest, request: Request, tasks: BackgroundTasks) -> Response:
     session = _session(request, session_id)
@@ -115,9 +128,7 @@ def capture(session_id: str, options: CaptureRequest, request: Request, tasks: B
             if session.stop.is_set() or session.done.is_set():
                 raise CaptureError("Android is disconnected. Reconnect before capturing.")
             frame = session.frames.capture(options.frame, options.confirm_coverage, options.automatic, options.reanalyze)
-            content = frame.jpeg(96)
-            if len(content) > 5 * 1024 * 1024:
-                content = frame.jpeg(89)
+            content = scout_jpeg(frame)
         except CaptureError as exc:
             raise HTTPException(409, detail={"code": "FRAME_UNAVAILABLE", "message": str(exc)}) from None
         if options.analyze:
@@ -169,8 +180,7 @@ async def coach(session_id: str, socket: WebSocket, run_id: str | None = None, m
                 return
 
     session.coaching = True
-    with session.frames.lock:
-        session.frames.scout_confirmed = False
+    session.frames.set_manual_scout(False)
     tasks = [asyncio.create_task(client_closed()), asyncio.create_task((service.run(session, plan, socket.send_json, socket.send_bytes, fixed=True) if mode == "fixed"
                                                     else service.run(session, plan, socket.send_json, socket.send_bytes)))]
     try:

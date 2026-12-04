@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Activity, Crosshair, Film, FlaskConical, Hammer, LayoutDashboard, Shield, Swords } from 'lucide-react';
 import '@fontsource-variable/inter';
@@ -10,7 +10,7 @@ import { WarRoom, type ScoutSource } from './WarRoom';
 import { VillagePlanner } from './Village';
 import { SimulationLab, useSimulation } from './Simulation';
 import { BattleMonitor } from './Monitor';
-import { useAndroid, type Inventory } from './android';
+import { loadScoutImage, useAndroid, type Inventory } from './android';
 
 const nav = {
   attack: { label: 'War Room', description: 'Scout an enemy base, draw up an attack, and follow it live.', icon: Swords },
@@ -37,6 +37,8 @@ function App() {
   const [village, setVillage] = useState<Snapshot>();
   const [source, setSource] = useState<ScoutSource>();
   const currentImage = useRef<string | undefined>(undefined);
+  const lastAutoImage = useRef('');
+  const [scoutImageError, setScoutImageError] = useState('');
   const [busyKind, setBusyKind] = useState<RunKind>();
   const [watchError, setWatchError] = useState<{ kind: RunKind; message: string }>();
   const [retryRun, setRetryRun] = useState<{id: string; kind: RunKind}>();
@@ -110,10 +112,35 @@ function App() {
     const url = URL.createObjectURL(file);
     currentImage.current = url;
     setSource({ url, file, label, type });
+    setScoutImageError('');
     setBattle(undefined);
     setWatchError(undefined);
     setRetryRun(undefined);
   }
+
+  const showAutomaticScout = useEffectEvent((file: Blob, requestImage: string | undefined) => {
+    if (currentImage.current === requestImage && !lock.current) {
+      showImage(file, new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), 'automatic');
+    }
+  });
+  const scoutSession = mobile.session?.id;
+  const scoutFrame = mobile.session?.auto && mobile.session.phase !== 'DISCONNECTED' ? mobile.session.auto_snapshot : null;
+  useEffect(() => {
+    if (!scoutSession || !scoutFrame || busyKind) return;
+    const key = scoutSession + '/' + scoutFrame;
+    if (key === lastAutoImage.current) return;
+    const controller = new AbortController();
+    const requestImage = currentImage.current;
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]);
+    void loadScoutImage(scoutSession, scoutFrame, signal).then((file) => {
+      if (controller.signal.aborted) return;
+      lastAutoImage.current = key;
+      showAutomaticScout(file, requestImage);
+    }).catch(() => {
+      if (!controller.signal.aborted) setScoutImageError('The automatic screenshot could not be loaded. Capture the live preview to try again.');
+    });
+    return () => controller.abort();
+  }, [scoutSession, scoutFrame, busyKind]);
 
   function analyze(file: Blob, inventory: Inventory) {
     setBattle(undefined);
@@ -185,7 +212,7 @@ function App() {
     <main id="workspace" className="grid gap-4">
       {watchError && page === (watchError.kind === 'battle' ? 'attack' : 'village') && <ErrorNote message={watchError.message}/>}
       {page === 'attack' && <WarRoom source={source} snapshot={battle} mobile={mobile} configured={provider} busy={Boolean(busyKind)}
-        onImage={showImage} onAnalyze={analyze} onCaptured={captured}
+        onImage={showImage} onAnalyze={analyze} onCaptured={captured} scoutImageError={scoutImageError}
         retry={retries === 'battle' ? () => void reloadProgress() : undefined}
         openLog={() => { if (battle) inspect(battle.run); else navigate('activity'); }}/>}
       {page === 'village' && <VillagePlanner fixture={fixture} plannedVillage={plannedVillage} snapshot={village}

@@ -5,7 +5,8 @@ type AndroidDevice = { serial: string; state: 'device' | 'unauthorized' | 'offli
 type DeviceList = { devices: AndroidDevice[]; error: string | null; scout_configured: boolean; live_configured: boolean };
 export type MobileView = {
   id: string; auto: boolean; ocr: boolean; error: string | null; phase: string; screen: string;
-  frame: number | null; stable: boolean; quality: boolean; duplicate: boolean;
+  frame: number | null; auto_snapshot: number | null; stable: boolean; quality: boolean; duplicate: boolean;
+  transport: 'video' | 'snapshots'; notice: string | null;
   width: number | null; height: number | null; coverage: 'confirmation_required' | 'unknown';
 };
 export type Inventory = { troops: Record<string, number>; spells: Record<string, number> };
@@ -30,6 +31,12 @@ const mobile = '/mobile';
 const sessionRoot = (id: string) => `${mobile}/sessions/${encodeURIComponent(id)}`;
 export const mirrorUrl = (id: string) => '/api/v1' + sessionRoot(id) + '/video';
 
+export async function loadScoutImage(id: string, frame: number, signal: AbortSignal) {
+  const response = await fetch('/api/v1' + sessionRoot(id) + '/scout-image/' + frame, { signal, cache: 'no-store' });
+  if (!response.ok) throw new Error('Could not load the automatic Scout screenshot. Capture the live preview to try again.');
+  return response.blob();
+}
+
 export function useAndroid() {
   const [devices, setDevices] = useState<AndroidDevice[]>([]);
   const [session, setSession] = useState<MobileView>();
@@ -49,9 +56,14 @@ export function useAndroid() {
     try {
       const response = await api<DeviceList>(mobile + '/devices');
       if (!connected.current) return;
-      setDevices(response.devices); setDeviceIssue(response.error || ''); setLiveConfigured(response.live_configured);
+      setDevices(response.devices);
+      setDeviceIssue(response.error || (response.devices.length ? '' : 'No Android device found. Unlock the phone, enable USB debugging, and use a data cable.'));
+      setLiveConfigured(response.live_configured);
     } catch (failure) {
-      if (connected.current) setDeviceIssue(getError(failure));
+      if (connected.current) {
+        setDevices([]);
+        setDeviceIssue(getError(failure));
+      }
     } finally { if (connected.current) setScanning(false); }
   }, []);
 
@@ -141,13 +153,13 @@ export function useAndroid() {
     });
   }
 
-  async function capture(inventory: Inventory, options: { automatic: boolean; reanalyze: boolean; analyze: boolean }) {
+  async function capture(inventory: Inventory, options: { reanalyze: boolean; analyze: boolean }) {
     const state = current.current;
     if (!state) throw new Error('Connect Android first.');
     const response = await fetch('/api/v1' + sessionRoot(state.id) + '/capture', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        frame: state.frame, inventory, confirm_coverage: true, automatic: options.automatic,
+        frame: state.frame, inventory, confirm_coverage: true,
         reanalyze: options.reanalyze, analyze: options.analyze,
       }),
       signal: AbortSignal.timeout(15000),

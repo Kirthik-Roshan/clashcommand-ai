@@ -18,7 +18,9 @@ from backend.app.main import create_app
 from backend.app.ai_resources import Budget, ResourceDenied
 from backend.app.live_metrics import LiveMetrics
 from backend.app.mobile_live import LiveCoach
-from backend.app.mobile_capture import CaptureError, CaptureSettings, FrameBuffer, MirrorSession, classify_hud, h264_images
+from backend.app.mobile_capture import (
+    AndroidMirror, CaptureError, CaptureSettings, FrameBuffer, MirrorSession, classify_hud, find_android_tools, h264_images,
+)
 
 RECORDING = Path(__file__).resolve().parents[2] / "frontend" / "tests" / "fixtures" / "recorded-frame-change.mp4"
 
@@ -56,6 +58,36 @@ class FrameSelectionTests(TestCase):
         with self.assertRaisesRegex(CaptureError, "No current"):
             frames.capture(4, True, True, True, now=40)
 
+    def test_automatic_snapshot_waits_for_scout_stability_and_retains_the_exact_frame(self):
+        frames = FrameBuffer(CaptureSettings())
+        image = artificial_frame()
+        at = monotonic()
+        frames.publish(image, at, automatic=True)
+        frames.publish(image, at + 1.4, automatic=True)
+        self.assertIsNone(frames.status(True, at + 1.4)["auto_snapshot"])
+        frames.label("SCOUTING")
+        frames.label("SCOUTING")
+        frames.publish(np.roll(image, 13, axis=1), at + 1.6, automatic=True)
+        self.assertIsNone(frames.status(True, at + 1.6)["auto_snapshot"])
+        stable = frames.publish(np.roll(image, 13, axis=1), at + 3, automatic=True)
+        self.assertIs(frames.automatic_image(stable.sequence), stable)
+        self.assertEqual(frames.status(True, at + 3)["phase"], "BASE_CAPTURED")
+        frames.publish(stable.image, at + 12.5, automatic=True)
+        frames.publish(stable.image, at + 14, automatic=True)
+        self.assertEqual(frames.status(True, at + 14)["auto_snapshot"], stable.sequence)
+
+    def test_manual_scout_arm_ignores_portrait_and_expires(self):
+        frames = FrameBuffer(CaptureSettings())
+        portrait = cv2.rotate(artificial_frame(), cv2.ROTATE_90_CLOCKWISE)
+        frames.set_manual_scout(True)
+        at = monotonic()
+        frames.publish(portrait, at, automatic=True)
+        frames.publish(portrait, at + 1.4, automatic=True)
+        self.assertIsNone(frames.status(True, at + 1.4)["auto_snapshot"])
+        frames.publish(artificial_frame(), at + 30, automatic=True)
+        frames.publish(artificial_frame(), at + 31.4, automatic=True)
+        self.assertIsNone(frames.status(True, at + 31.4)["auto_snapshot"])
+
     def test_hud_rules_require_recognizable_controls(self):
         for text, expected in (
             ("Return to War Map", "SCOUTING"), ("End Scout", "SCOUTING"),
@@ -88,20 +120,45 @@ class FrameSelectionTests(TestCase):
 
 class NativeLaunchTests(TestCase):
     def test_server_launch_uses_video_only_and_releases_its_forward(self):
-        from backend.app.mobile_capture import AndroidMirror
         mirror = AndroidMirror(CaptureSettings(server="scrcpy-server", server_version="5.0.1"))
         session = MirrorSession(mirror, "test-serial")
         with patch.object(mirror, "_adb", side_effect=["", "29292", "", ""]) as adb, \
              patch.object(session, "_chunks", return_value=iter(())), \
              patch("backend.app.mobile_capture.subprocess.Popen") as launch:
-            session._run()
+            with self.assertRaisesRegex(CaptureError, "stream ended"):
+                session._stream_scrcpy()
         command = launch.call_args.args[0]
         self.assertIn("audio=false", command)
         self.assertIn("control=false", command)
         self.assertIn("raw_stream=true", command)
         self.assertEqual(len([word for word in command if word.startswith("scid=")][0].split("=")[1]), 8)
         self.assertIn(("-s", "test-serial", "forward", "--remove", "tcp:29292"), [call.args for call in adb.call_args_list])
+    def test_discovers_the_portable_release(self):
+        with TemporaryDirectory() as directory, patch("backend.app.mobile_capture.shutil.which", return_value=None):
+            root = Path(directory)
+            portable = root / ".local" / "android-tools" / "scrcpy-win64-v5.0.1"
+            portable.mkdir(parents=True)
+            (portable / "adb.exe").touch()
+            (portable / "scrcpy-server").touch()
+            result = find_android_tools(root, "", "", "")
+            self.assertEqual(result, (str(portable / "adb.exe"), str(portable / "scrcpy-server"), "5.0.1"))
+            self.assertEqual(find_android_tools(root, "custom-adb", result[1], "6.1"), ("custom-adb", result[1], "6.1"))
+
+    def test_missing_scrcpy_uses_binary_adb_screenshot_path(self):
+        mirror = AndroidMirror(CaptureSettings())
+        session = MirrorSession(mirror, "test-serial")
+        image = artificial_frame()
+        ok, png = cv2.imencode(".png", image)
+        self.assertTrue(ok)
+        with patch.object(mirror, "_adb_output", side_effect=[png.tobytes(), CaptureError("USB disconnected")]) as adb, \
+             patch.object(session.stop, "wait", return_value=False):
+            session._run()
+        self.assertEqual(adb.call_args.args, ("-s", "test-serial", "exec-out", "screencap", "-p"))
+        self.assertEqual(session.transport, "snapshots")
+        self.assertEqual(session.frames.frame().image.shape, image.shape)
+        self.assertIsNotNone(session.frames.preview_jpeg)
         self.assertTrue(session.done.is_set())
+        self.assertIn("stopped sending frames", session.error)
 
 
 class MobileRouteTests(TestCase):
@@ -116,6 +173,23 @@ class MobileRouteTests(TestCase):
         self.app.state.mobile.current = self.session
         self.frame = self.session.frames.publish(artificial_frame(), monotonic())
         self.root = f"/api/v1/mobile/sessions/{self.session.id}"
+
+    def test_automatic_scouter_serves_a_local_image_without_starting_a_run(self):
+        settings = self.client.patch(self.root + "/scouting", json={"automatic": True, "manual_scout": True})
+        self.assertEqual(settings.status_code, 200)
+        self.assertIsNone(settings.json()["auto_snapshot"])
+        image = self.frame.image
+        at = self.frame.at + self.session.mirror.settings.stable_seconds + .05
+        snapshot = self.session.frames.publish(image, at, automatic=True)
+        self.assertEqual(self.client.get(self.root).json()["auto_snapshot"], snapshot.sequence)
+        uri = self.root + "/scout-image/"
+        response = self.client.get(uri + str(snapshot.sequence))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        captured = cv2.imdecode(np.frombuffer(response.content, dtype=np.uint8), cv2.IMREAD_COLOR)
+        self.assertEqual(captured.shape, image.shape)
+        self.assertEqual(self.client.get(uri + str(snapshot.sequence + 1)).status_code, 404)
+        self.assertEqual(self.client.get("/api/v1/runs").json(), [])
 
     def test_android_capture_uses_the_same_scout_to_reviewer_workflow(self):
         observations = '{"observations":[{"building_id":"town-hall","position":{"x":0.5,"y":0.46},"confidence":0.92}]}'
@@ -224,7 +298,6 @@ class LiveAdapterTests(IsolatedAsyncioTestCase):
         self.assertFalse(mirror.stop.is_set())
 
     async def test_samples_one_frame_and_relays_the_models_turn(self):
-        from backend.app.mobile_capture import AndroidMirror
         mirror = MirrorSession(AndroidMirror(CaptureSettings()), "test-serial")
         mirror.frames.publish(artificial_frame())
         mirror.frames.label("BATTLE_ACTIVE")

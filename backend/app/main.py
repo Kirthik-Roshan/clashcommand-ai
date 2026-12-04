@@ -27,7 +27,7 @@ from .contracts.runs import BattleInventory, BattleResult, BattleRunRequest, Eve
 from .demo_setup import DemoArmySettings, DemoVillageSettings
 from .db import RecordNotFound, SqliteStore, StaleSnapshot
 from .mobile_api import router as mobile_router
-from .mobile_capture import AndroidMirror, CaptureSettings
+from .mobile_capture import AndroidMirror, CaptureSettings, find_android_tools
 from .mobile_live import LiveCoach
 from .live_sampling import SamplingSettings
 from .submission import RunSubmission, Screenshot, check_screenshot, parse_submission, request_adapter
@@ -74,9 +74,9 @@ def create_app(database_path: Path | None = None) -> FastAPI:
         application.state.live_coach = LiveCoach(key, live_model, sampling, resources,
             int(setting("LIVE_BATTLE_TOKEN_BUDGET", "0")), int(setting("LIVE_FRAME_TOKEN_ESTIMATE", "256")),
             int(setting("LIVE_TURN_TOKEN_RESERVE", "256")), setting("LIVE_USAGE_CUMULATIVE", "0") == "1") if key and live_model else None
+        adb, server, version = find_android_tools(ROOT, setting("ADB_PATH"), setting("SCRCPY_SERVER"), setting("SCRCPY_VERSION"))
         application.state.mobile = AndroidMirror(CaptureSettings(
-            adb=setting("ADB_PATH", "adb"), server=setting("SCRCPY_SERVER"),
-            server_version=setting("SCRCPY_VERSION"), tesseract=setting("TESSERACT_PATH", "tesseract"),
+            adb=adb, server=server, server_version=version, tesseract=setting("TESSERACT_PATH", "tesseract"),
             ocr_language=setting("SCOUT_OCR_LANGUAGE", "eng"),
             stable_seconds=float(setting("SCOUT_STABLE_SECONDS", "1.2")),
             motion_limit=float(setting("SCOUT_MOTION_LIMIT", "3.0")),

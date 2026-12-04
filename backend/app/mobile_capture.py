@@ -1,8 +1,9 @@
-"""Read-only scrcpy server and bounded Android frame selection."""
+"""Read-only Android mirroring and bounded Scout screenshots."""
 
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
+import os
 import re
 import shutil
 import socket
@@ -36,6 +37,52 @@ class CaptureSettings:
     sharpness_floor: float = 25.0
     cooldown: float = 10.0
     frame_age: float = 15.0
+
+
+def find_android_tools(root: Path, adb: str, server: str, version: str) -> tuple[str, str, str]:
+    if server:
+        locations = [Path(server).expanduser().parent]
+    else:
+        locations = []
+        if executable := shutil.which("scrcpy"):
+            locations.append(Path(executable).resolve().parent)
+        bundled = root / ".local" / "android-tools"
+        locations.extend(sorted(bundled.glob("scrcpy-win*-v*"), reverse=True))
+        if os.name == "nt" and (app_data := os.environ.get("LOCALAPPDATA")):
+            winget = Path(app_data) / "Microsoft" / "WinGet" / "Packages"
+            locations.extend(winget.glob("Genymobile.scrcpy_*/scrcpy-win*-v*"))
+
+    for location in locations:
+        if not adb:
+            for name in ("adb.exe", "adb"):
+                if (candidate := location / name).is_file():
+                    adb = str(candidate)
+                    break
+        if not server and (location / "scrcpy-server").is_file():
+            server = str(location / "scrcpy-server")
+        if server and not version:
+            folder = Path(server).parent.name
+            if match := re.fullmatch(r"scrcpy-win(?:32|64)-v([0-9]+\.[0-9]+(?:\.[0-9]+)?)", folder):
+                version = match[1]
+        if server:
+            break
+
+    if not adb:
+        sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+        if sdk:
+            candidate = Path(sdk) / "platform-tools" / ("adb.exe" if os.name == "nt" else "adb")
+            if candidate.is_file():
+                adb = str(candidate)
+    return adb or "adb", server, version
+
+
+def hud_command(settings: CaptureSettings) -> list[str] | None:
+    if tesseract := shutil.which(settings.tesseract):
+        return [tesseract, "stdin", "stdout", "-l", settings.ocr_language, "--psm", "11"]
+    if os.name == "nt" and settings.ocr_language == "eng" and (shell := shutil.which("powershell.exe")):
+        return [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-File",
+                str(Path(__file__).with_name("windows_ocr.ps1"))]
+    return None
 
 
 @dataclass(frozen=True)
@@ -73,7 +120,7 @@ def classify_hud(text: str) -> Screen:
     return UNKNOWN
 
 
-def read_hud(image: np.ndarray, settings: CaptureSettings) -> Screen:
+def read_hud(image: np.ndarray, command: list[str]) -> Screen:
     height, width = image.shape[:2]
     if width < height:
         return UNKNOWN
@@ -85,17 +132,17 @@ def read_hud(image: np.ndarray, settings: CaptureSettings) -> Screen:
         return UNKNOWN
     try:
         result = subprocess.run(
-            [settings.tesseract, "stdin", "stdout", "-l", settings.ocr_language, "--psm", "11"],
-            input=png.tobytes(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=3,
+            command, input=png.tobytes(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            check=True, timeout=4,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        return classify_hud(result.stdout.decode("utf-8", errors="replace"))
+        return classify_hud(result.stdout.decode("utf-8-sig", errors="replace"))
     except (OSError, subprocess.SubprocessError):
         return UNKNOWN
 
 
 class FrameBuffer:
-    """One latest source frame and one signature for duplicate detection."""
+    """Keep the current frame, the last analyzed frame, and one automatic screenshot."""
 
     def __init__(self, settings: CaptureSettings):
         self.settings = settings
@@ -107,12 +154,13 @@ class FrameBuffer:
         self.new_battle = True
         self.screen_candidate: Screen = UNKNOWN
         self.matches = 0
-        self.scout_confirmed = False
+        self.manual_scout_until = 0.0
         self.last_capture: Frame | None = None
+        self.auto_snapshot: Frame | None = None
         self.preview_sequence = 0
         self.preview_jpeg: bytes | None = None
 
-    def publish(self, image: np.ndarray, at: float | None = None) -> Frame:
+    def publish(self, image: np.ndarray, at: float | None = None, *, automatic: bool = False) -> Frame:
         at = monotonic() if at is None else at
         height, width = image.shape[:2]
         field = image[round(height * .2):round(height * .8), round(width * .08):round(width * .92)]
@@ -127,18 +175,25 @@ class FrameBuffer:
                 cv2.absdiff(previous.signature, signature).mean() > self.settings.motion_limit
             ):
                 self.stable_since = at
-            self.latest = Frame(previous.sequence + 1 if previous else 1, at, image, signature, sharpness, brightness)
-            return self.latest
+            frame = self.latest = Frame(previous.sequence + 1 if previous else 1, at, image, signature, sharpness, brightness)
+            if automatic and width > height and self._on_scout_screen(at):
+                stable, quality = self._suitable(at)
+                previous_snapshot = self.auto_snapshot
+                if stable and quality and (previous_snapshot is None or (
+                    at - previous_snapshot.at >= self.settings.cooldown
+                    and not self._same_base(frame, previous_snapshot)
+                )):
+                    self.auto_snapshot = frame
+                    self.manual_scout_until = 0.0
+            return frame
 
     def label(self, screen: Screen) -> None:
         with self.lock:
             self.matches = self.matches + 1 if self.screen_candidate == screen else 1
             self.screen_candidate = screen
             if self.matches >= 2:
-                if screen in {"HOME_VILLAGE", "WAR_MAP", "BATTLE_ACTIVE", "BATTLE_COMPLETE"} or (
-                    self.screen == "SCOUTING" and screen == UNKNOWN
-                ):
-                    self.scout_confirmed = False
+                if screen in {"BATTLE_ACTIVE", "BATTLE_COMPLETE"}:
+                    self.manual_scout_until = 0.0
                 if screen in {"HOME_VILLAGE", "WAR_MAP", "SCOUTING", "BATTLE_COMPLETE"}:
                     self.new_battle = True
                 elif screen == "BATTLE_ACTIVE" and self.new_battle:
@@ -146,9 +201,21 @@ class FrameBuffer:
                     self.new_battle = False
                 self.screen = screen
 
+    def set_manual_scout(self, enabled: bool) -> None:
+        with self.lock:
+            self.manual_scout_until = monotonic() + 30 if enabled else 0.0
+
+    def _on_scout_screen(self, now: float) -> bool:
+        return self.screen == "SCOUTING" or now < self.manual_scout_until
+
     def frame(self) -> Frame | None:
         with self.lock:
             return self.latest
+
+    def automatic_image(self, sequence: int) -> Frame | None:
+        with self.lock:
+            frame = self.auto_snapshot
+            return frame if frame and frame.sequence == sequence else None
 
     def _suitable(self, now: float) -> tuple[bool, bool]:
         frame = self.latest
@@ -163,11 +230,15 @@ class FrameBuffer:
         with self.lock:
             stable, quality = self._suitable(now)
             frame = self.latest
-            screen = "SCOUTING" if self.scout_confirmed else self.screen
+            screen = "SCOUTING" if self._on_scout_screen(now) else self.screen
             candidate = auto and screen == "SCOUTING" and quality and stable
             duplicate = frame is not None and self._duplicate(frame)
+            auto_snapshot = self.auto_snapshot
+            automatically_captured = frame is not None and auto_snapshot is not None and self._same_base(frame, auto_snapshot)
             if frame is None:
                 phase = "CONNECTED"
+            elif auto and automatically_captured and screen == "SCOUTING":
+                phase = "BASE_CAPTURED"
             elif auto and screen == "SCOUTING" and not candidate:
                 phase = "WAITING_FOR_STABLE_FRAME"
             elif candidate and not duplicate:
@@ -180,12 +251,15 @@ class FrameBuffer:
                 "phase": phase, "screen": screen, "battle_epoch": self.battle_epoch, "stable": stable, "quality": quality,
                 "coverage": "confirmation_required" if candidate and not duplicate else "unknown",
                 "frame": frame.sequence if frame else None, "duplicate": duplicate,
+                "auto_snapshot": auto_snapshot.sequence if auto_snapshot else None,
                 "width": frame.image.shape[1] if frame else None, "height": frame.image.shape[0] if frame else None,
             }
 
+    def _same_base(self, frame: Frame, previous: Frame) -> bool:
+        return float(cv2.absdiff(frame.signature, previous.signature).mean()) <= self.settings.motion_limit * 2
+
     def _duplicate(self, frame: Frame) -> bool:
-        captured = self.last_capture
-        return captured is not None and float(cv2.absdiff(frame.signature, captured.signature).mean()) <= self.settings.motion_limit * 2
+        return self.last_capture is not None and self._same_base(frame, self.last_capture)
 
     def capture(self, sequence: int | None, confirm: bool, automatic: bool, reanalyze: bool, now: float | None = None) -> Frame:
         now = monotonic() if now is None else now
@@ -199,7 +273,7 @@ class FrameBuffer:
                 raise CaptureError("The preview has moved on. Confirm coverage on the current frame.")
             if automatic:
                 stable, quality = self._suitable(now)
-                if not (stable and quality and (self.screen == "SCOUTING" or self.scout_confirmed)):
+                if not (stable and quality and self._on_scout_screen(now)):
                     raise CaptureError("Wait for a stable Scout screen or use manual capture.")
             if not reanalyze and self.last_capture is not None:
                 if self._duplicate(frame):
@@ -228,14 +302,19 @@ class AndroidMirror:
         self.current: MirrorSession | None = None
 
     def _adb(self, *args: str, timeout: int = 6) -> str:
+        return self._adb_output(*args, timeout=timeout).decode("utf-8", errors="replace")
+
+    def _adb_output(self, *args: str, timeout: int = 6) -> bytes:
         try:
             result = subprocess.run(
                 [self.settings.adb, *args], capture_output=True, check=True, timeout=timeout,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
-            return result.stdout.decode("utf-8", errors="replace")
+            return result.stdout
+        except FileNotFoundError:
+            raise CaptureError("ADB was not found. Install Android platform-tools or set ADB_PATH, then restart the local API.") from None
         except (OSError, subprocess.SubprocessError):
-            raise CaptureError("ADB could not reach the Android device. Check Android platform-tools and USB debugging.") from None
+            raise CaptureError("ADB could not communicate with Android. Reconnect the cable and scan USB again.") from None
 
     def devices(self) -> list[dict[str, str]]:
         devices = []
@@ -248,10 +327,13 @@ class AndroidMirror:
         return devices
 
     def start(self, serial: str):
-        if not Path(self.settings.server).is_file() or not re.fullmatch(r"[0-9]+\.[0-9]+(?:\.[0-9]+)?", self.settings.server_version):
-            raise CaptureError("Set SCRCPY_SERVER to the scrcpy-server file and SCRCPY_VERSION to its exact release version.")
-        if not any(device["serial"] == serial and device["state"] == "device" for device in self.devices()):
-            raise CaptureError("Authorize USB debugging on the connected Android device.")
+        device = next((item for item in self.devices() if item["serial"] == serial), None)
+        if device is None:
+            raise CaptureError("Android is no longer detected. Reconnect the cable and scan USB again.")
+        if device["state"] == "unauthorized":
+            raise CaptureError("Unlock your phone and approve the USB debugging prompt, then scan USB again.")
+        if device["state"] == "offline":
+            raise CaptureError("Android is offline. Unlock the phone, reconnect the cable, and scan USB again.")
         with self.lock:
             if self.current and not self.current.done.is_set():
                 raise CaptureError("Disconnect the current Android session first.")
@@ -280,17 +362,19 @@ class MirrorSession:
         self.serial = serial
         self.id = uuid4().hex
         self.frames = FrameBuffer(mirror.settings)
-        self.auto = False
+        self.auto = True
         self.stop = Event()
         self.done = Event()
         self.capture_lock = Lock()
         self.error: str | None = None
+        self.transport = "video"
+        self.notice: str | None = None
         self.coaching = False
         self.live_budget = None
         self.live_budget_epoch = 0
         self.last_viewed = monotonic()
-        self.ocr = shutil.which(mirror.settings.tesseract) is not None
-        self.worker = Thread(target=self._run, daemon=True, name="scrcpy-video")
+        self.ocr = hud_command(mirror.settings)
+        self.worker = Thread(target=self._run, daemon=True, name="android-capture")
 
     def start(self) -> None:
         self.worker.start()
@@ -306,17 +390,59 @@ class MirrorSession:
         state = self.frames.status(self.auto)
         if self.stop.is_set() or self.done.is_set():
             state["phase"] = "DISCONNECTED"
-        return {"id": self.id, "auto": self.auto, "ocr": self.ocr, "error": self.error, **state}
+        return {"id": self.id, "auto": self.auto, "ocr": bool(self.ocr), "error": self.error,
+                "transport": self.transport, "notice": self.notice, **state}
 
     def _classify(self) -> None:
+        command = self.ocr
+        if command is None:
+            return
         last = 0
         while not self.stop.wait(.55) and not self.done.is_set():
             frame = self.frames.frame()
             if frame and frame.sequence != last:
                 last = frame.sequence
-                self.frames.label(read_hud(frame.image, self.mirror.settings))
+                self.frames.label(read_hud(frame.image, command))
+
+    def _publish(self, image: np.ndarray, *, every_frame: bool = False) -> None:
+        frame = self.frames.publish(image, automatic=self.auto and not self.coaching)
+        if every_frame or frame.sequence % 2 == 1:
+            preview = frame.jpeg(82, max_width=1120)
+            with self.frames.lock:
+                self.frames.preview_sequence = frame.sequence
+                self.frames.preview_jpeg = preview
 
     def _run(self) -> None:
+        settings = self.mirror.settings
+        try:
+            if Path(settings.server).is_file() and re.fullmatch(r"[0-9]+\.[0-9]+(?:\.[0-9]+)?", settings.server_version):
+                try:
+                    self._stream_scrcpy()
+                except (CaptureError, OSError, av.error.FFmpegError, cv2.error):
+                    self.notice = "Video mirroring stopped. Showing USB snapshots."
+            else:
+                self.notice = "scrcpy is unavailable. Showing USB snapshots."
+            if not self.stop.is_set() and monotonic() - self.last_viewed < 45:
+                self.transport = "snapshots"
+                self._stream_snapshots()
+        except (CaptureError, cv2.error):
+            self.error = "The phone stopped sending frames. Unlock it, check the cable, and reconnect."
+        finally:
+            self.stop.set()
+            self.done.set()
+
+    def _stream_snapshots(self) -> None:
+        while not self.stop.is_set() and monotonic() - self.last_viewed < 45:
+            data = self.mirror._adb_output("-s", self.serial, "exec-out", "screencap", "-p", timeout=5)
+            if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise CaptureError("Android did not return a screenshot.")
+            image = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+            if image is None or min(image.shape[:2]) < 64:
+                raise CaptureError("Android returned an invalid screenshot.")
+            self._publish(image, every_frame=True)
+            self.stop.wait(.85)
+
+    def _stream_scrcpy(self) -> None:
         adb = self.mirror._adb
         scid = f"{int(self.id[:8], 16) & 0x7fffffff:08x}"
         port = ""
@@ -342,21 +468,10 @@ class MirrorSession:
             for image in h264_images(self._chunks(int(port), process)):
                 if self.stop.is_set():
                     break
-                frame = self.frames.publish(image)
-                if frame.sequence % 2 == 1:
-                    preview = frame.jpeg(82, max_width=1120)
-                    with self.frames.lock:
-                        self.frames.preview_sequence = frame.sequence
-                        self.frames.preview_jpeg = preview
-            if not self.stop.is_set():
-                self.error = "The Android video stream ended. Check the cable and reconnect."
-        except CaptureError as exc:
-            self.error = str(exc)
-        except (OSError, av.error.FFmpegError, cv2.error):
-            self.error = "The scrcpy video stream could not be decoded. Check the server version and reconnect."
+                self._publish(image)
+            if not self.stop.is_set() and monotonic() - self.last_viewed < 45:
+                raise CaptureError("The Android video stream ended.")
         finally:
-            self.done.set()
-            self.stop.set()
             if process is not None and process.poll() is None:
                 process.terminate()
                 with suppress(subprocess.TimeoutExpired):
