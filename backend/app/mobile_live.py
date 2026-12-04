@@ -10,6 +10,7 @@ from google.genai import types
 
 from .contracts.runs import AttackPlan
 from .mobile_capture import MirrorSession
+from .live_sampling import FrameSampler, SamplingSettings
 
 COACH_INSTRUCTIONS = (
     "Provide concise spoken Clash of Clans coaching for the visible battle. Give at most one actionable sentence. "
@@ -21,9 +22,10 @@ COACH_INSTRUCTIONS = (
 
 
 class LiveCoach:
-    def __init__(self, api_key: str, model: str):
+    def __init__(self, api_key: str, model: str, sampling: SamplingSettings = SamplingSettings()):
         self.key = api_key
         self.model = model
+        self.sampling = sampling
 
     async def run(
         self, mirror: MirrorSession, plan: AttackPlan | None,
@@ -47,13 +49,12 @@ class LiveCoach:
 
     async def _exchange(self, session, mirror: MirrorSession, emit, audio) -> None:
         pending: float | None = None
-        latest_sequence = 0
+        sampler = FrameSampler(self.sampling)
         last_prompt = -10.0
-        last_frame = -10.0
         limit = monotonic() + 210
 
         async def send_frames():
-            nonlocal pending, latest_sequence, last_prompt, last_frame
+            nonlocal pending, last_prompt
             while not mirror.stop.is_set() and not mirror.done.is_set() and monotonic() < limit:
                 view = mirror.view(touch=False)
                 if view["screen"] == "BATTLE_COMPLETE":
@@ -61,22 +62,22 @@ class LiveCoach:
                     return
                 frame = mirror.frames.frame()
                 now = monotonic()
-                if frame and frame.sequence != latest_sequence and now - frame.at <= 3 and now - last_frame >= 1.0:
-                    if view["screen"] in {"HOME_VILLAGE", "WAR_MAP", "SCOUTING"}:
-                        await asyncio.sleep(.25)
-                        continue
+                if view["screen"] != "BATTLE_ACTIVE":
+                    sampler.pause()
+                    await asyncio.sleep(.05)
+                    continue
+                if pending is not None and now - pending >= 16:
+                    await emit({"type": "error", "message": "The live model did not complete its turn."})
+                    return
+                if frame and sampler.ready(frame, now):
                     jpeg = await asyncio.to_thread(frame.jpeg, 75, 768)
                     await session.send_realtime_input(video=types.Blob(data=jpeg, mime_type="image/jpeg"))
-                    latest_sequence = frame.sequence
-                    last_frame = now
-                    if pending is not None and now - pending >= 16:
-                        await emit({"type": "error", "message": "The live model did not complete its turn. Restart coaching to try again."})
-                        return
+                    sampler.sent(frame, now)
                     if pending is None and now - last_prompt >= 4:
                         pending = frame.at
                         last_prompt = now
                         await session.send_realtime_input(text="Give one short callout for the current battle frame if warranted.")
-                await asyncio.sleep(.12)
+                await asyncio.sleep(.05)
             if mirror.stop.is_set():
                 await emit({"type": "status", "phase": "DISCONNECTED", "message": "Android video disconnected."})
             else:

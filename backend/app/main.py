@@ -27,6 +27,7 @@ from .db import RecordNotFound, SqliteStore, StaleSnapshot
 from .mobile_api import router as mobile_router
 from .mobile_capture import AndroidMirror, CaptureSettings
 from .mobile_live import LiveCoach
+from .live_sampling import SamplingSettings
 from .submission import RunSubmission, Screenshot, check_screenshot, parse_submission, request_adapter
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -62,7 +63,10 @@ def create_app(database_path: Path | None = None) -> FastAPI:
         model = setting("GEMINI_MODEL")
         application.state.scout = GeminiScout(key, model) if key and model else None
         live_model = setting("GEMINI_LIVE_MODEL")
-        application.state.live_coach = LiveCoach(key, live_model) if key and live_model else None
+        sampling = SamplingSettings(*(float(setting(name, default)) for name, default in (
+            ("LIVE_DUPLICATE_THRESHOLD", "1"), ("LIVE_NORMAL_THRESHOLD", "4"), ("LIVE_HIGH_THRESHOLD", "12"),
+        )))
+        application.state.live_coach = LiveCoach(key, live_model, sampling) if key and live_model else None
         application.state.mobile = AndroidMirror(CaptureSettings(
             adb=setting("ADB_PATH", "adb"), server=setting("SCRCPY_SERVER"),
             server_version=setting("SCRCPY_VERSION"), tesseract=setting("TESSERACT_PATH", "tesseract"),

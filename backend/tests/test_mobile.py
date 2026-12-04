@@ -186,6 +186,8 @@ class LiveAdapterTests(IsolatedAsyncioTestCase):
         from backend.app.mobile_capture import AndroidMirror
         mirror = MirrorSession(AndroidMirror(CaptureSettings()), "test-serial")
         mirror.frames.publish(artificial_frame())
+        mirror.frames.label("BATTLE_ACTIVE")
+        mirror.frames.label("BATTLE_ACTIVE")
         responses = asyncio.Queue()
         sent = []
         transcript = []
