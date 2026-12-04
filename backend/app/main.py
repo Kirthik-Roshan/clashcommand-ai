@@ -60,7 +60,11 @@ def create_app(database_path: Path | None = None) -> FastAPI:
         store.fail_interrupted_runs()
         yield
 
-    app = FastAPI(title="ClashCommand AI", version="1.0", lifespan=lifespan)
+    app = FastAPI(
+        title="ClashCommand AI", version="1.0", lifespan=lifespan,
+        # The demo records workflow events and timings in its own local store.
+        telemetry={"tracing": False, "metrics": False, "logs": False},
+    )
 
     built = (FRONTEND / "assets").is_dir()
     if built:
