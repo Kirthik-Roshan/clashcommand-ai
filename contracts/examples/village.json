@@ -1,0 +1,58 @@
+{
+  "request": {
+    "schema_version": 1,
+    "kind": "village",
+    "mode": "fixture",
+    "village": {"id": "village-01", "version": 1}
+  },
+  "accepted": {"run_id": "mock-village", "status": "queued"},
+  "run": {
+    "run_id": "mock-village",
+    "kind": "village",
+    "mode": "fixture",
+    "status": "approved",
+    "input": {"id": "village-01", "version": 1, "catalog_version": "demo-v1"},
+    "result": {
+      "kind": "village",
+      "proposal_id": "proposal-1",
+      "plan": {
+        "scheduled": [
+          {
+            "upgrade_id": "demo-building-02", "slot_id": "builder-1",
+            "start": "2026-12-04T12:00:00Z", "end": "2026-12-04T14:00:00Z",
+            "cost": {"gold": 100}
+          },
+          {
+            "upgrade_id": "demo-troop-02", "slot_id": "lab-1",
+            "start": "2026-12-04T12:00:00Z", "end": "2026-12-04T13:00:00Z",
+            "cost": {"elixir": 150}
+          }
+        ],
+        "deferred": [{"upgrade_id": "demo-hero-02", "reason_code": "WAR_HERO_UNAVAILABLE"}]
+      }
+    },
+    "error": null
+  },
+  "events": {
+    "events": [
+      {
+        "run_id": "mock-village", "seq": 1, "at": "2026-12-04T12:00:00Z",
+        "stage": "runner", "kind": "run_queued", "data": {}
+      },
+      {
+        "run_id": "mock-village", "seq": 2, "at": "2026-12-04T12:00:00Z",
+        "stage": "runner", "kind": "run_started", "data": {}
+      },
+      {
+        "run_id": "mock-village", "seq": 3, "at": "2026-12-04T12:00:00Z",
+        "stage": "reviewer", "kind": "validation_completed", "attempt": 1,
+        "data": {"proposal_id": "proposal-1", "input_version": 1, "passed": true, "issues": []}
+      },
+      {
+        "run_id": "mock-village", "seq": 4, "at": "2026-12-04T12:00:00Z",
+        "stage": "runner", "kind": "run_finished", "data": {"status": "approved"}
+      }
+    ],
+    "next_after": 4
+  }
+}

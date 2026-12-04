@@ -1,0 +1,72 @@
+{
+  "request": {
+    "schema_version": 1,
+    "kind": "battle",
+    "mode": "fixture",
+    "fixture_id": "battle-01",
+    "profile": {"id": "profile-01", "version": 1}
+  },
+  "accepted": {"run_id": "mock-battle", "status": "queued"},
+  "run": {
+    "run_id": "mock-battle",
+    "kind": "battle",
+    "mode": "fixture",
+    "status": "approved",
+    "input": {"id": "profile-01", "version": 1, "catalog_version": "demo-v1"},
+    "result": {
+      "kind": "battle",
+      "proposal_id": "proposal-2",
+      "observations": [
+        {
+          "id": "obs-1",
+          "building_id": "demo-defense",
+          "position": {"x": 0.72, "y": 0.35},
+          "confidence": 0.9,
+          "source": "fixture",
+          "observed_at": "2026-12-04T12:00:00Z"
+        }
+      ],
+      "plan": {
+        "army": {"demo-troop": 10},
+        "spells": {},
+        "hero_ids": [],
+        "entry": {"x": 0.18, "y": 0.8},
+        "callouts": [{"kind": "threat", "text": "Visible defense", "evidence_ids": ["obs-1"]}]
+      }
+    },
+    "error": null
+  },
+  "events": {
+    "events": [
+      {
+        "run_id": "mock-battle", "seq": 1, "at": "2026-12-04T12:00:00Z",
+        "stage": "runner", "kind": "run_queued", "data": {}
+      },
+      {
+        "run_id": "mock-battle", "seq": 2, "at": "2026-12-04T12:00:00Z",
+        "stage": "runner", "kind": "run_started", "data": {}
+      },
+      {
+        "run_id": "mock-battle", "seq": 3, "at": "2026-12-04T12:00:00Z",
+        "stage": "critic", "kind": "validation_completed", "attempt": 1,
+        "data": {
+          "proposal_id": "proposal-1", "input_version": 1, "passed": false,
+          "issues": [{
+            "code": "ARMY_CAPACITY_EXCEEDED", "severity": "error", "path": "/army",
+            "message": "11 slots requested. This fixture allows 10."
+          }]
+        }
+      },
+      {
+        "run_id": "mock-battle", "seq": 4, "at": "2026-12-04T12:00:00Z",
+        "stage": "critic", "kind": "validation_completed", "attempt": 2,
+        "data": {"proposal_id": "proposal-2", "input_version": 1, "passed": true, "issues": []}
+      },
+      {
+        "run_id": "mock-battle", "seq": 5, "at": "2026-12-04T12:00:00Z",
+        "stage": "runner", "kind": "run_finished", "data": {"status": "approved"}
+      }
+    ],
+    "next_after": 5
+  }
+}

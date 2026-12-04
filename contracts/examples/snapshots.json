@@ -1,0 +1,30 @@
+[
+  {
+    "id": "profile-01",
+    "version": 1,
+    "source": "fixture",
+    "as_of": "2026-12-04T12:00:00Z",
+    "troop_capacity": 10,
+    "spell_capacity": 2,
+    "troop_levels": {"demo-troop": 1},
+    "spell_levels": {"demo-spell": 1},
+    "available_hero_ids": ["demo-hero"]
+  },
+  {
+    "id": "village-01",
+    "version": 1,
+    "source": "fixture",
+    "as_of": "2026-12-04T12:00:00Z",
+    "balances": {"gold": 100, "elixir": 150},
+    "slots": [
+      {"id": "builder-1", "kind": "builder", "available_at": "2026-12-04T12:00:00Z"},
+      {"id": "builder-2", "kind": "builder", "available_at": "2026-12-04T15:00:00Z"},
+      {"id": "lab-1", "kind": "lab", "available_at": "2026-12-04T12:00:00Z"}
+    ],
+    "target_levels": {"demo-building": 1, "demo-hero": 1, "demo-troop": 1},
+    "candidate_ids": ["demo-hero-02", "demo-building-02", "demo-troop-02"],
+    "required_hero_ids": ["demo-hero"],
+    "war_status": "scheduled",
+    "war_window": {"start": "2026-12-04T14:00:00Z", "end": "2026-12-04T18:00:00Z"}
+  }
+]

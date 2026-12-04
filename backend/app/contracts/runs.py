@@ -1,0 +1,197 @@
+from typing import Annotated, Literal, Self
+
+from pydantic import Field, JsonValue, model_validator
+
+from .game import (
+    BuildingObservation,
+    Contract,
+    Count,
+    Identifier,
+    Point,
+    SnapshotRef,
+    TimeWindow,
+    UtcTimestamp,
+    Version,
+)
+
+RunKind = Literal["battle", "village"]
+RunMode = Literal["fixture", "gemini"]
+TerminalStatus = Literal["approved", "rejected", "needs_input", "failed"]
+RunStatus = Literal["queued", "running"] | TerminalStatus
+Stage = Literal["runner", "scout", "tactician", "critic", "economy", "reviewer", "simulation"]
+Attempt = Annotated[int, Field(strict=True, ge=1, le=3)]
+
+
+class Callout(Contract):
+    kind: Literal["threat", "funnel", "deploy", "spell", "contingency"]
+    text: Identifier
+    evidence_ids: list[Identifier]
+    position: Point | None = None
+
+
+class AttackPlan(Contract):
+    army: dict[Identifier, Version]
+    spells: dict[Identifier, Version]
+    hero_ids: list[Identifier]
+    entry: Point
+    callouts: list[Callout]
+
+
+class ScheduledUpgrade(TimeWindow):
+    upgrade_id: Identifier
+    slot_id: Identifier
+    cost: dict[Identifier, Count]
+
+
+class DeferredUpgrade(Contract):
+    upgrade_id: Identifier
+    reason_code: Identifier
+
+
+class UpgradePlan(Contract):
+    scheduled: list[ScheduledUpgrade]
+    deferred: list[DeferredUpgrade]
+
+
+class ProposalBase(Contract):
+    id: Identifier
+    run_id: Identifier
+    attempt: Attempt
+    input_version: Version
+    created_at: UtcTimestamp
+
+
+class BattleProposal(ProposalBase):
+    kind: Literal["battle"]
+    plan: AttackPlan
+
+
+class VillageProposal(ProposalBase):
+    kind: Literal["village"]
+    plan: UpgradePlan
+
+
+AgentProposal = Annotated[BattleProposal | VillageProposal, Field(discriminator="kind")]
+
+
+class ValidationIssue(Contract):
+    code: Identifier
+    severity: Literal["error", "warning"]
+    path: str
+    message: Identifier
+
+
+class ValidationResult(Contract):
+    proposal_id: Identifier
+    input_version: Version
+    passed: bool
+    issues: list[ValidationIssue]
+
+    @model_validator(mode="after")
+    def agrees_with_issues(self) -> Self:
+        if self.passed == any(issue.severity == "error" for issue in self.issues):
+            raise ValueError("passed must reflect the presence of hard errors")
+        return self
+
+
+class RunRequestBase(Contract):
+    schema_version: Literal[1] = 1
+    mode: RunMode
+
+
+class BattleRunRequest(RunRequestBase):
+    kind: Literal["battle"]
+    profile: SnapshotRef
+    fixture_id: Identifier | None = None
+
+    @model_validator(mode="after")
+    def correct_fixture_mode(self) -> Self:
+        if (self.mode == "fixture") != (self.fixture_id is not None):
+            raise ValueError("fixture_id is required exactly in fixture mode")
+        return self
+
+
+class VillageRunRequest(RunRequestBase):
+    kind: Literal["village"]
+    village: SnapshotRef
+
+
+RunRequest = Annotated[BattleRunRequest | VillageRunRequest, Field(discriminator="kind")]
+
+
+class RunInput(SnapshotRef):
+    catalog_version: Identifier
+
+
+class BattleResult(Contract):
+    kind: Literal["battle"]
+    proposal_id: Identifier
+    observations: list[BuildingObservation]
+    plan: AttackPlan
+
+
+class VillageResult(Contract):
+    kind: Literal["village"]
+    proposal_id: Identifier
+    plan: UpgradePlan
+
+
+RunResult = Annotated[BattleResult | VillageResult, Field(discriminator="kind")]
+
+
+class RunError(Contract):
+    code: Identifier
+    message: Identifier
+
+
+class RunCreated(Contract):
+    run_id: Identifier
+    status: Literal["queued"] = "queued"
+
+
+class RunView(Contract):
+    run_id: Identifier
+    kind: RunKind
+    mode: RunMode
+    status: RunStatus
+    input: RunInput
+    result: RunResult | None = None
+    error: RunError | None = None
+
+    @model_validator(mode="after")
+    def consistent_outcome(self) -> Self:
+        if (self.result is not None) != (self.status == "approved"):
+            raise ValueError("a result is required exactly for an approved run")
+        if self.result is not None and self.result.kind != self.kind:
+            raise ValueError("result kind must match the run")
+        if (self.error is not None) != (self.status in {"rejected", "needs_input", "failed"}):
+            raise ValueError("an error is required for an unsuccessful terminal run")
+        return self
+
+
+class EventDetails(Contract):
+    stage: Stage
+    kind: Literal[
+        "run_queued", "run_started", "run_finished", "observations_recorded",
+        "proposal_created", "tool_completed", "validation_completed", "revision_requested",
+    ]
+    attempt: Attempt | None = None
+    duration_ms: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None
+    data: dict[str, JsonValue] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_event_payload(self) -> Self:
+        if self.kind == "validation_completed":
+            ValidationResult.model_validate(self.data)
+        return self
+
+
+class AgentEvent(EventDetails):
+    run_id: Identifier
+    seq: Version
+    at: UtcTimestamp
+
+
+class EventsPage(Contract):
+    events: list[AgentEvent]
+    next_after: Count
