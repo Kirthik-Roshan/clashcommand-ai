@@ -33,8 +33,9 @@ test('keyboard users can bypass navigation and follow workspace changes', async 
   await page.keyboard.press('Enter');
   await expect(page.getByRole('main')).toBeFocused();
   await expect(page).toHaveURL(/\/$/);
-  await page.getByRole('link', { name: 'Village' }).focus();
+  const village = page.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Village' });
+  await village.focus();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('heading', { name: 'Village', level: 1 })).toBeFocused();
-  await expect(page.getByRole('link', { name: 'Village' })).toHaveAttribute('aria-current', 'page');
+  await expect(village).toHaveAttribute('aria-current', 'page');
 });

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Activity, Crosshair, Film, FlaskConical, Hammer, LayoutDashboard, Shield, Swords } from 'lucide-react';
+import { Activity, Castle, ChartNoAxesColumnIncreasing, ClipboardList, Crosshair, Crown, FlaskConical, Gamepad2, House, LayoutDashboard, Play, Shield, Swords } from 'lucide-react';
 import '@fontsource-variable/inter';
 import '@fontsource-variable/bricolage-grotesque';
 import './styles.css';
@@ -14,12 +14,12 @@ import { BattleMonitor } from './Monitor';
 import { loadScoutImage, useAndroid, type Inventory } from './android';
 
 const nav = {
-  attack: { label: 'War Room', description: 'Scout an enemy base, draw up an attack, and follow it live.', icon: Swords },
-  village: { label: 'Village', description: 'Plan resource use and keep your heroes ready for war.', icon: Hammer },
-  activity: { label: 'Operations Log', description: 'Review proposals, Critic decisions, and agent timings.', icon: Activity },
-  monitor: { label: 'Replay', description: 'Review recorded footage and inspect significant frame changes.', icon: Film },
-  memory: { label: 'Battle Intelligence', description: 'Review battle evidence, recoveries, and feedback.', icon: Shield },
-  simulation: { label: 'Simulation', description: 'Rehearse decisions in a synthetic battlefield.', icon: FlaskConical },
+  attack: { label: 'War Room', description: 'Scout an enemy base, plan the attack, and get real-time guidance.', icon: Swords },
+  village: { label: 'Village', description: 'Plan resource use and keep your heroes ready for war.', icon: Castle },
+  activity: { label: 'Operations Log', description: 'Review proposals, Critic decisions, and agent timings.', icon: ClipboardList },
+  monitor: { label: 'Replay', description: 'Review recorded footage and inspect significant frame changes.', icon: Play },
+  memory: { label: 'Battle Intelligence', description: 'Review battle evidence, recoveries, and feedback.', icon: ChartNoAxesColumnIncreasing },
+  simulation: { label: 'Simulation', description: 'Rehearse decisions in a synthetic battlefield.', icon: Gamepad2 },
 };
 type Page = keyof typeof nav;
 
@@ -201,25 +201,29 @@ function App() {
   const activeHistory = history ?? (!historyTarget ? runSnapshots.find((run) => terminal(run.run.status)) : undefined);
   const current = nav[page];
   const retries = retryRun?.kind;
-  const androidOnline = mobile.session?.phase !== 'DISCONNECTED' && mobile.session?.frame != null;
 
-  return <>
+  return <div className="app-shell">
     <a className="skip-link" href="#workspace" onClick={(event) => { event.preventDefault(); workspace.current?.focus(); }}>Skip to workspace</a>
     <header className="top-rail">
       <div className="top-rail-inner">
-        <a href="#/attack" className="brand"><span className="brand-mark" aria-hidden="true"><Shield size={27}/><Swords size={16}/></span><span>Clash<span>Command</span></span></a>
+        <a href="#/attack" className="brand"><span className="brand-mark" aria-hidden="true"><Shield size={27}/><Crown size={19}/></span><span>ClashCommand <em>AI</em><small>Intelligent War Room for Clash of Clans</small></span></a>
         <nav aria-label="Workspace navigation">{(Object.entries(nav) as [Page, typeof current][]).map(([key, { label, icon: Icon }]) =>
           <a href={'#/' + key} key={key} aria-current={page === key ? 'page' : undefined}><Icon size={16}/><span>{label}</span></a>)}</nav>
-      </div>
-    </header>
-    <div className="masthead">
-      <div className="page-header">
-        <div><h1 tabIndex={-1} ref={focus}>{current.label}</h1><p>{current.description}</p></div>
         <div className="header-actions" role="status">
           <Badge tone={online ? 'success' : online === false ? 'danger' : 'neutral'}><i className="status-dot"/> {online ? 'API connected' : online === false ? 'API unavailable' : 'Connecting'}</Badge>
-          {page === 'attack' && <Badge tone={androidOnline ? 'success' : 'neutral'}><i className="status-dot"/> {androidOnline ? 'Android online' : 'Android offline'}</Badge>}
           {online === false && <button className="text-action" onClick={() => void refresh()}>Retry</button>}
         </div>
+      </div>
+    </header>
+    <nav className="side-rail" aria-label="Quick navigation">
+      <a href="#/attack" aria-label="Open home" title="Home"><House size={26}/></a>
+      {(Object.entries(nav) as [Page, typeof current][]).map(([key, { label, icon: Icon }]) =>
+        <a href={'#/' + key} key={key} aria-label={'Open ' + label} title={label} aria-current={page === key ? 'page' : undefined}><Icon size={27}/></a>)}
+    </nav>
+    <div className="masthead">
+      <div className="page-header">
+        {page === 'attack' && <span className="hero-crest" aria-hidden="true"><Shield size={86}/><Swords size={68}/></span>}
+        <div><h1 tabIndex={-1} ref={focus}>{current.label}</h1><p>{current.description}</p></div>
       </div>
     </div>
     <main id="workspace" ref={workspace} tabIndex={-1} className="grid gap-4">
@@ -260,7 +264,7 @@ function App() {
       </>}
     </main>
     <footer className="site-foot"><Crosshair size={15}/> ClashCommand <span aria-hidden="true">/</span> Independent strategy companion</footer>
-  </>;
+  </div>;
 }
 
 createRoot(document.getElementById('root')!).render(<App/>);

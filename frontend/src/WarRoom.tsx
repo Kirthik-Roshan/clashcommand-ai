@@ -1,7 +1,7 @@
 import { RecoveryMonitor } from './BattleMemory';
 import { ResourceMonitor } from './ResourceMonitor';
 import { useId, useRef, useState } from 'react';
-import { ArrowDownRight, ArrowUpRight, ChevronDown, Crosshair, FileUp, Frame, Headphones, Radio, ScanLine, ShieldCheck, Smartphone, Swords, Unplug, Volume2, VolumeX, WandSparkles } from 'lucide-react';
+import { ArrowDownRight, ArrowUpRight, AudioLines, ChevronDown, Clock, CloudUpload, Crosshair, Eye, FileUp, Frame, Headphones, Play, Radio, ScanLine, Sparkle, ShieldCheck, Smartphone, Swords, Unplug, Volume2, VolumeX, WandSparkles } from 'lucide-react';
 import { type AttackPhase, type PointObservation, type Plan, type Snapshot, getError, title } from './api';
 import { type Inventory, mirrorUrl, useAndroid, useLiveCoach } from './android';
 import { Badge, Empty, ErrorNote, Panel, ReviewList, RunBadge } from './ui';
@@ -110,8 +110,8 @@ export function WarRoom({
   return <div className="war-room">
     <section className="instrument scout-field" aria-labelledby={region + '-scout'}>
       <header className="instrument-head">
-        <div><div className="instrument-title"><ScanLine size={21}/><h2 id={region + '-scout'}>Scout Board</h2></div><p>Enemy base screenshot</p></div>
-        <Badge tone={approved ? 'success' : 'gold'}>{source || online ? stateLabels[scoutPhase] : 'Awaiting capture'}</Badge>
+        <div className="instrument-title"><Eye aria-hidden="true"/><div><h2 id={region + '-scout'}>Scout Board</h2><p>Enemy base screenshot analysis</p></div></div>
+        <Badge tone={approved || configured ? 'success' : 'neutral'}>{source || online ? stateLabels[scoutPhase] : configured ? <><Sparkle size={13} aria-hidden="true"/> AI Ready</> : 'Awaiting capture'}</Badge>
       </header>
       <div className="instrument-body">
         {strategies.length > 1 && <div className="strategy-picker" role="group" aria-label="Attack strategy">
@@ -125,16 +125,24 @@ export function WarRoom({
         </div>}
         {source ? <ScoutMap source={source} plan={approved} observations={showDefenses ? observations : []}
           selected={selected} select={setSelected} failed={() => setError('This file could not be displayed. Choose another screenshot.')}/>
-          : <div className="viewport viewport-empty board-empty">
-            <div className="reticle" aria-hidden="true"><Crosshair size={32}/></div>
-            <div><strong>No scout image yet</strong><p>Open an enemy base with Scout in the game, or upload a screenshot.</p></div>
-          </div>}
+          : <button type="button" className="viewport viewport-empty board-empty" disabled={controlBusy}
+            onClick={() => input.current?.click()} onDragOver={(event) => event.preventDefault()}
+            onDrop={(event) => { event.preventDefault(); if (!controlBusy) upload(event.dataTransfer.files[0]); }}>
+            <CloudUpload size={58} aria-hidden="true"/>
+            <strong>Upload Enemy Base Screenshot</strong>
+            <span>Drag &amp; drop an image here or click to browse</span>
+            <small>PNG or JPEG · Up to 5 MiB</small>
+          </button>}
+        {!source && <ul className="scout-stages" aria-label="Scout analysis steps">
+          <li><ScanLine/> Detect Buildings</li><li><ShieldCheck/> Identify Threats</li>
+          <li><Crosshair/> Find Entry Points</li><li><WandSparkles/> Generate Plan</li>
+        </ul>}
         {autoSource && !approved && <label className="check map-option">
           <input type="checkbox" checked={confirmedImage === source.url} onChange={(event) => setConfirmedImage(event.target.checked ? source.url : undefined)}/>
           The full base is visible in this screenshot.
         </label>}
-        <div className="media-toolbar">
-          <button className="button" onClick={() => input.current?.click()} disabled={controlBusy}><FileUp size={17}/> Upload screenshot</button>
+        <div className={source ? 'media-toolbar' : 'upload-input'}>
+          {source && <button className="button" onClick={() => input.current?.click()} disabled={controlBusy}><FileUp size={17}/> Upload screenshot</button>}
           <input type="file" hidden ref={input} aria-label="Base screenshot" accept="image/png,image/jpeg"
             onChange={(event) => { upload(event.target.files?.[0]); event.target.value = ''; }}/>
           {source && <button className="button primary" disabled={!configured || controlBusy || (autoSource && confirmedImage !== source.url)}
@@ -173,13 +181,16 @@ export function WarRoom({
     </section>
 
     <section className="instrument battle-field" aria-labelledby={region + '-live'}>
-      <header className="instrument-head"><div><div className="instrument-title"><Radio size={21}/><h2 id={region + '-live'}>Live Battle</h2></div>
-        <p>Read-only Android mirror</p></div><Badge tone={liveFrame ? 'success' : 'neutral'}>{liveFrame ? snapshots ? 'USB snapshots' : 'Connected' : online ? 'Connecting' : 'Offline'}</Badge></header>
+      <header className="instrument-head">
+        <div className="instrument-title"><Radio aria-hidden="true"/><div><h2 id={region + '-live'}>Live Battle</h2>
+          <p>Read-only Android mirror for real-time guidance</p></div></div>
+        <Badge tone={liveFrame ? 'success' : 'neutral'}>{!liveFrame && <Clock size={13} aria-hidden="true"/>}{liveFrame ? snapshots ? 'USB snapshots' : 'Connected' : online ? 'Connecting' : 'Offline'}</Badge>
+      </header>
       <div className="instrument-body">
-        <div className={`viewport ${liveFrame ? 'mirror-viewport' : 'viewport-empty'}`}>
+        <div className={`viewport ${liveFrame ? 'mirror-viewport' : 'viewport-empty phone-preview'}`}>
           {liveFrame ? <img src={mirrorUrl(session.id)} alt={snapshots ? 'Latest Android USB snapshot' : 'Live Android video'} onError={() => setError('The Android mirror stopped receiving video. Reconnect the device.')}/>
-            : <><div className="reticle phone-reticle" aria-hidden="true"><Smartphone size={29}/></div>
-              <div><strong>{online ? 'Waiting for video' : 'Connect your Android'}</strong><p>{online ? 'Unlock the phone to start mirroring.' : 'Connect by USB and approve debugging on the phone.'}</p></div></>}
+            : <><span className="reticle phone-reticle" aria-hidden="true"><Play size={29}/></span>
+              {online ? <div><strong>Waiting for video</strong><p>Unlock the phone to start mirroring.</p></div> : <span className="preview-label">Illustrative preview</span>}</>}
         </div>
         {online ? <div className="media-toolbar">
           <button className="button" onClick={() => { live.stop(); setConfirm(false); void mobile.disconnect(); }} disabled={mobile.changing}><Unplug size={16}/> Disconnect</button>
@@ -196,7 +207,7 @@ export function WarRoom({
           </select>}
           <button className="button primary" disabled={!preferredDevice || mobile.changing || mobile.scanning}
             onClick={() => { if (preferredDevice) void mobile.connect(preferredDevice.serial); }}><Smartphone size={17}/> Connect Android</button>
-          <button className="button" onClick={() => void mobile.refreshDevices()} disabled={mobile.scanning}>{mobile.scanning ? 'Scanning…' : 'Scan USB'}</button>
+          <button className="button" onClick={() => void mobile.refreshDevices()} disabled={mobile.scanning}><Unplug size={17}/>{mobile.scanning ? 'Scanning…' : 'Scan USB'}</button>
         </div>}
         {online && session.notice && <p className="media-note" role="status">{session.notice}</p>}
         {online && !mobile.liveConfigured && <p className="media-note"><Headphones size={15}/> Set GEMINI_LIVE_MODEL to enable live coaching.</p>}
@@ -209,7 +220,8 @@ export function WarRoom({
     </section>
 
     <div className="scout-orders">
-      <Panel title="Attack Orders" icon={<Swords size={21}/>} actions={snapshot && <RunBadge run={snapshot.run}/>}>
+      <Panel title="Attack Orders" caption="Army, spells and deployment strategy" icon={<Swords size={21}/>}
+        className={!snapshot && !source ? 'orders-preview' : undefined} actions={snapshot && <RunBadge run={snapshot.run}/>}>
         <details className="orders-inventory"><summary><span>Army and spells</span><small>Optional</small><ChevronDown size={16}/></summary>
           <div className="inventory-fields">
             <label>Your Town Hall<select value={townHall} onChange={(event) => setTownHall(event.target.value)}>
@@ -255,11 +267,11 @@ export function WarRoom({
       </Panel>
     </div>
 
-    <Panel title="Gemini Live Callouts" caption="Conversational advice. Verified recoveries appear in the Recovery Monitor." icon={<Headphones size={21}/>} className="live-callouts" actions={<Badge tone={live.status === 'active' ? 'success' : 'neutral'}>{live.status === 'connecting' ? 'Connecting' : stateLabels[phase]}</Badge>}>
+    <Panel title="Gemini Live Callouts" caption="Conversational advice during the battle." icon={<Sparkle size={21}/>} className="live-callouts" actions={<Badge tone={live.status === 'active' ? 'success' : 'neutral'}>{live.status !== 'active' && <Clock size={13} aria-hidden="true"/>}{live.status === 'connecting' ? 'Connecting' : stateLabels[phase]}</Badge>}>
       {live.error && <ErrorNote message={live.error}/>}
       {live.captions.length ? <ol className="caption-list" role="log">{live.captions.map((line) =>
         <li key={line.id}><WandSparkles size={15}/><span>{line.text}</span>{line.latency !== null && <small title="Elapsed from frame capture to first caption">{line.latency} ms</small>}</li>)}</ol>
-        : <Empty>{live.status === 'active' ? 'Listening for a change on the battlefield.' : 'Start coaching when your attack begins.'}</Empty>}
+        : <div className="callout-idle"><AudioLines size={32} aria-hidden="true"/><p>{live.status === 'active' ? 'Listening for a change on the battlefield.' : 'Start coaching when your attack begins.'}</p></div>}
     </Panel>
     <RecoveryMonitor recovery={live.recovery}/>
     <ResourceMonitor data={live.resources} mode={live.samplingMode} setMode={live.setSamplingMode} running={live.status !== 'idle'}/>

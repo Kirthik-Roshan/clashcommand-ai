@@ -29,6 +29,8 @@ test('War Room opens directly with one scout field and one live field at desktop
   await expect(page.getByRole('heading', { name: 'War Room', level: 1 })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Scout Board' })).toHaveCount(1);
   await expect(page.getByRole('heading', { name: 'Live Battle' })).toHaveCount(1);
+  await expect(page.getByRole('navigation', { name: 'Quick navigation' }).getByRole('link', { name: 'Open War Room' }))
+    .toHaveAttribute('aria-current', 'page');
   await expect(page.getByText('Siege of Ember Pass')).toHaveCount(0);
   await expect(page.getByText('API connected')).toBeVisible();
   await page.screenshot({ path: resolve(captures, 'war-room-field-manual.png'), fullPage: true });
@@ -38,6 +40,13 @@ test('War Room opens directly with one scout field and one live field at desktop
   const live = await page.getByRole('region', { name: 'Live Battle' }).boundingBox();
   expect(scout!.y).toBeLessThan(live!.y);
   await page.screenshot({ path: resolve(captures, 'war-room-field-manual-mobile.png'), fullPage: true });
+  const droppedImage = await page.evaluateHandle((bytes) => {
+    const data = new DataTransfer();
+    data.items.add(new File([new Uint8Array(bytes)], 'dropped.png', { type: 'image/png' }));
+    return data;
+  }, [...tiny]);
+  await page.getByRole('button', { name: /Upload Enemy Base Screenshot/ }).dispatchEvent('drop', { dataTransfer: droppedImage });
+  await expect(page.getByRole('img', { name: 'Selected enemy base screenshot' })).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -73,7 +82,9 @@ test('screenshot upload sends advisory request and placement stays aligned on re
   });
   await page.route('**/api/v1/runs/test-scout/dashboard*', (route) => route.fulfill({ json: mockResult }));
   await page.goto('/');
-  await page.getByLabel('Base screenshot').setInputFiles({ name: 'test.png', mimeType: 'image/png', buffer: tiny });
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: /Upload Enemy Base Screenshot/ }).click();
+  await (await chooser).setFiles({ name: 'test.png', mimeType: 'image/png', buffer: tiny });
   await expect(page.getByRole('img', { name: 'Selected enemy base screenshot' })).toBeVisible();
   await page.getByText('Army and spells', { exact: true }).click();
   await page.getByLabel('Troops on hand').fill('Dragon x 4');
@@ -182,13 +193,14 @@ test('recorded playback produces local frame observations', async ({ page }) => 
 
 test('village analytics and simulation still operate without a training battle entry point', async ({ page }) => {
   await page.goto('/#/village');
+  const navigation = page.getByRole('navigation', { name: 'Workspace navigation' });
   await page.getByText('Open training setup').click();
   await page.getByRole('button', { name: 'Plan upgrades' }).click();
   await expect(page.getByText('Hero needed during war')).toBeVisible();
-  await page.getByRole('link', { name: 'Operations Log' }).click();
+  await navigation.getByRole('link', { name: 'Operations Log' }).click();
   await page.getByRole('button', { name: /Village schedule/ }).first().click();
   await expect(page.locator('.timeline').getByText('Deterministic checks passed')).toBeVisible();
-  await page.getByRole('link', { name: 'Simulation' }).click();
+  await navigation.getByRole('link', { name: 'Simulation' }).click();
   await page.getByRole('button', { name: 'Start scenario' }).click();
   await page.getByRole('button', { name: 'Advance 5s' }).click();
   await expect(page.getByText('Hero ability activated. Recovered to 80% HP.')).toBeVisible();
@@ -198,7 +210,7 @@ test('village analytics and simulation still operate without a training battle e
   await page.getByRole('button', { name: 'Cast demo spell (1)' }).click();
   await expect(page.getByText(/Critic passed/)).toBeVisible();
   await expect(page.getByText('Active revision 1')).toBeVisible();
-  await page.getByRole('link', { name: 'Battle Intelligence' }).click();
+  await navigation.getByRole('link', { name: 'Battle Intelligence' }).click();
   await expect(page.getByRole('heading', { name: 'Battle history' })).toBeVisible();
   await page.getByText(/Synthetic simulation ?/).first().click();
   const review = page.locator('details[open]');
