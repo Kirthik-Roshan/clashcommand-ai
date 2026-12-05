@@ -182,6 +182,7 @@ test('recorded playback produces local frame observations', async ({ page }) => 
 
 test('village analytics and simulation still operate without a training battle entry point', async ({ page }) => {
   await page.goto('/#/village');
+  await page.getByText('Open training setup').click();
   await page.getByRole('button', { name: 'Plan upgrades' }).click();
   await expect(page.getByText('Hero needed during war')).toBeVisible();
   await page.getByRole('link', { name: 'Operations Log' }).click();
@@ -204,4 +205,25 @@ test('village analytics and simulation still operate without a training battle e
   await review.getByRole('textbox', { name: 'Player feedback' }).fill('Hold the spell at the opening.');
   await review.getByRole('button', { name: 'Save feedback' }).click();
   await expect(review.getByRole('button', { name: 'Save feedback' })).toBeDisabled();
+});
+
+test('Home Village screenshot priorities feed the confirmed CWL schedule', async ({ page }) => {
+  await page.route('**/api/v1/villages/analyze', (route) => {
+    expect(route.request().headers()['content-type']).toBe('image/png');
+    return route.fulfill({ json: { town_hall: 13, free_builders: 1, balances: { 'dark-elixir': 200000 },
+      suggestions: [{ name: 'Archer Queen', kind: 'hero', reason: 'Improve wall-break support.' }] } });
+  });
+  await page.goto('/#/village');
+  await page.getByLabel('Home-base screenshot').setInputFiles({ name: 'village.png', mimeType: 'image/png', buffer: tiny });
+  await page.getByRole('button', { name: 'Analyze village' }).click();
+  await expect(page.getByText('Town Hall 13', { exact: false })).toBeVisible();
+  await page.getByLabel('Participating in Clan War League').check();
+  await page.getByRole('button', { name: 'Add Archer Queen upgrade' }).click();
+  const upgrade = page.getByRole('group', { name: 'Upgrade 1' });
+  await upgrade.getByLabel('Current level').fill('50');
+  await upgrade.getByLabel('Cost').fill('100000');
+  await upgrade.getByLabel('Hours').fill('2');
+  await page.getByRole('button', { name: 'Plan confirmed upgrades' }).click();
+  await expect(page.locator('.schedule').getByText('Archer Queen', { exact: true })).toBeVisible();
+  await expect(page.getByText('Amber marks estimated CWL protection.')).toBeVisible();
 });

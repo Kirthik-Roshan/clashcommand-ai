@@ -11,7 +11,7 @@ MIN_VISIBLE_CONFIDENCE = 0.65
 
 class Catalog(Contract):
     version: Identifier
-    source: Literal["fixture", "verified"]
+    source: Literal["fixture", "verified", "manual"]
     source_ref: Identifier
 
 

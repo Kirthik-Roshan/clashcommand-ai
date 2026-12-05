@@ -14,13 +14,14 @@ from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Req
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import TypeAdapter
+from starlette.concurrency import run_in_threadpool
 
 from .battle_memory import BattleExperience, BattleFeedback, BattleSource, ReplayReview, experience_patterns
 from .ai_resources import ResourceManager
 from .agents.battle import run_battle
 from .agents.battle_fixture import BATTLE_FIXTURE_ID, BattleFixture, load_battle_fixture
-from .agents.gemini import GeminiScout
-from .agents.village import run_fixture_village
+from .agents.gemini import GeminiScout, GeminiScoutError
+from .agents.village import run_village
 from .game.attack import validate_attack
 from .game.recovery import checkpoints
 from .game.catalog import UpgradeCatalog, load_fixture_upgrade_catalog
@@ -28,14 +29,15 @@ from .game.simulation import (
     SimulationFinished, SimulationStep, SimulationStore, SimulationView, SpellUnavailable, StaleSimulation, load_fixture_simulation,
 )
 from .contracts.game import PlayerProfile, VillageState
-from .contracts.runs import AttackPlan, BattleInventory, BattleProposal, BattleResult, BattleRunRequest, EventsPage, RunCreated, RunDashboard, RunView
+from .contracts.runs import AttackPlan, BattleInventory, BattleProposal, BattleResult, BattleRunRequest, EventsPage, RunCreated, RunDashboard, RunView, VillageRunRequest
 from .demo_setup import DemoArmySettings, DemoVillageSettings
 from .db import RecordNotFound, SqliteStore, StaleSnapshot
 from .mobile_api import router as mobile_router
 from .mobile_capture import AndroidMirror, CaptureSettings, find_android_tools
 from .mobile_live import LiveCoach
 from .live_sampling import SamplingSettings
-from .submission import RunSubmission, Screenshot, check_screenshot, parse_submission, request_adapter
+from .submission import RunSubmission, Screenshot, check_screenshot, parse_submission, read_screenshot, request_adapter
+from .village_planning import VillagePlanningInput, VillageReading
 
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / "frontend" / "dist"
@@ -302,6 +304,35 @@ def create_app(database_path: Path | None = None) -> FastAPI:
     def get_village(snapshot_id: str, version: Annotated[int | None, Query(ge=1)] = None) -> VillageState:
         return store.get_village(snapshot_id, version)
 
+    @app.post("/api/v1/villages/analyze")
+    async def analyze_village(http_request: Request) -> VillageReading:
+        image = await read_screenshot(http_request)
+        await run_in_threadpool(check_screenshot, image)
+        scout: GeminiScout | None = http_request.app.state.scout
+        if scout is None:
+            raise HTTPException(status_code=503, detail={
+                "code": "GEMINI_NOT_CONFIGURED", "message": "Configure Gemini for screenshot analysis, or enter upgrade details manually.",
+            })
+        try:
+            reading = await run_in_threadpool(scout.inspect_village, image.content, image.media_type)
+        except GeminiScoutError as exc:
+            status = 429 if exc.code == "MODEL_RATE_LIMITED" else 502
+            raise HTTPException(status_code=status, detail={"code": exc.code, "message": str(exc)}) from None
+        if not reading.home_village:
+            raise HTTPException(status_code=422, detail={
+                "code": "HOME_VILLAGE_REQUIRED", "message": "Use a screenshot of your Home Village with the resource bars visible.",
+            })
+        return reading
+
+    @app.post("/api/v1/villages/plans", status_code=202)
+    def plan_village(settings: VillagePlanningInput, tasks: BackgroundTasks) -> dict:
+        village, catalog = settings.snapshot(datetime.now(timezone.utc))
+        store.save_snapshot(village)
+        request = VillageRunRequest(kind="village", mode="manual", village=village)
+        created = store.create_run(request, catalog.version)
+        tasks.add_task(run_village, store, created.run_id, catalog)
+        return {"run_id": created.run_id, "village": village}
+
     @app.post(
         "/api/v1/runs", status_code=202,
         openapi_extra={"requestBody": {"required": True, "content": {
@@ -333,7 +364,7 @@ def create_app(database_path: Path | None = None) -> FastAPI:
                 })
             catalog: UpgradeCatalog = http_request.app.state.village_catalog
             created = store.create_run(request, catalog.version)
-            tasks.add_task(run_fixture_village, store, created.run_id, catalog)
+            tasks.add_task(run_village, store, created.run_id, catalog)
             return created
 
         fixture: BattleFixture = http_request.app.state.battle_fixture

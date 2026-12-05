@@ -1,15 +1,17 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { CalendarClock, Coins, Hammer, ShieldCheck } from 'lucide-react';
-import { type Schedule, type Snapshot, type Village, api, getError, title } from './api';
+import { type Schedule, type Snapshot, type Village, type VillagePlanningInput, api, getError, title } from './api';
 import { Badge, Empty, ErrorNote, Panel, ReviewList, RunBadge } from './ui';
+import { HomeVillage } from './HomeVillage';
 
 const date = (value: string) => new Date(value).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' });
 const fieldDate = (value: string) => value.slice(0,16);
 const elapsed = (start: string, end: string) => (Date.parse(end) - Date.parse(start)) / 3600000;
 
-export function VillagePlanner({ fixture, plannedVillage, snapshot, busy, retry, run }: {
+export function VillagePlanner({ fixture, plannedVillage, snapshot, busy, retry, run, planHome }: {
   fixture?: Village; plannedVillage?: Village; snapshot?: Snapshot; busy: boolean; retry?: () => void;
   run: (village?: Village) => Promise<void>;
+  planHome: (input: VillagePlanningInput) => Promise<void>;
 }) {
   const [editable, setEditable] = useState(false);
   const [gold, setGold] = useState(0);
@@ -44,15 +46,17 @@ export function VillagePlanner({ fixture, plannedVillage, snapshot, busy, retry,
   };
 
   const plan = snapshot?.run.result?.kind === 'village' ? snapshot.run.result.plan : undefined;
-  const currentVillage = plannedVillage ?? fixture;
+  const currentVillage = plannedVillage;
   return <div className="two-col">
+    <HomeVillage busy={busy || saving} plan={planHome}/>
     <Panel title="Upgrade timeline" caption="A deterministic schedule based on the run’s pinned village snapshot." icon={<CalendarClock/>} actions={<RunBadge run={snapshot?.run}/>}>
       {plan ? <ScheduleChart plan={plan} village={currentVillage}/> : <Empty>Plan upgrades to see the builder and laboratory timeline.</Empty>}
       {snapshot?.run.error && <ErrorNote message={snapshot.run.error.message}/>}
       {busy && <div role="status" className="progress-line">Tracking the schedule…</div>}
       {retry && <button className="button" onClick={retry}>Reload schedule progress</button>}
     </Panel>
-    <Panel title="Village setup" caption="Synthetic resources, candidates and war schedule" icon={<Hammer/>}>
+    <Panel title="Training village" caption="Practice with synthetic upgrade data" icon={<Hammer/>}>
+      <details className="village-training"><summary>Open training setup</summary>
       <form className="stack" onSubmit={submit}>
         <fieldset disabled={busy || saving || !fixture}><legend>Planning snapshot</legend>
           <label className="check"><input type="checkbox" checked={editable} onChange={(event) => setEditable(event.target.checked)}/> Edit training inputs</label>
@@ -80,17 +84,20 @@ export function VillagePlanner({ fixture, plannedVillage, snapshot, busy, retry,
         {error && <ErrorNote message={error}/>}
         <button className="button primary" disabled={busy || saving || !fixture}><CalendarClock size={17}/>{busy || saving ? 'Planning…' : 'Plan upgrades'}</button>
       </form>
+      </details>
     </Panel>
     <Panel title="Resources & availability" icon={<Coins/>}>
       {currentVillage ? <>
         <ul className="readout">{currentVillage.slots.map((slot) => <li key={slot.id}><b>{title(slot.id)}</b><span>{date(slot.available_at)}</span></li>)}</ul>
-        <p className="muted">War window · {currentVillage.war_window ? `${date(currentVillage.war_window.start)} – ${date(currentVillage.war_window.end)}` : title(currentVillage.war_status)}</p>
-        <p className="muted">Reserved heroes · {currentVillage.required_hero_ids.map(title).join(', ') || 'None'}</p>
+        {currentVillage.war_window && <p className="muted">War window · {date(currentVillage.war_window.start)} – {date(currentVillage.war_window.end)}</p>}
+        {currentVillage.required_hero_ids.length > 0 && <p className="muted">Reserved heroes · {currentVillage.required_hero_ids.map(title).join(', ')}</p>}
+        {currentVillage.cwl_windows?.map((window) => <p className="muted" key={window.start}>
+          Estimated CWL · {date(window.start)} – {date(window.end)}</p>)}
         <ul className="readout">{Object.entries(currentVillage.balances).map(([resource, total]) => {
           const spent = plan?.scheduled.reduce((sum, item) => sum + (item.cost[resource] ?? 0), 0) ?? 0;
           return <li key={resource}><b>{title(resource)}</b><span>{spent.toLocaleString()} allocated / {total.toLocaleString()} available</span></li>;
         })}</ul>
-      </> : <Empty>Training village is unavailable.</Empty>}
+      </> : <Empty>Run the planner to see resource allocations and slot availability.</Empty>}
     </Panel>
     <Panel title="Schedule review" icon={<ShieldCheck/>}><ReviewList snapshot={snapshot}/></Panel>
   </div>;
@@ -98,20 +105,24 @@ export function VillagePlanner({ fixture, plannedVillage, snapshot, busy, retry,
 
 function ScheduleChart({ plan, village }: { plan: Schedule; village?: Village }) {
   const start = village?.as_of || plan.scheduled[0]?.start;
+  const windows = village?.war_window ? [village.war_window] : village?.cwl_windows ?? [];
+  const upgradeName = (id: string) => village?.upgrade_names?.[id] ?? title(id);
   const span = start ? Math.max(1, ...plan.scheduled.map((item) => elapsed(start, item.end)),
-    village?.war_window ? elapsed(start, village.war_window.end) : 0) : 1;
+    ...windows.map((window) => elapsed(start, window.end))) : 1;
   const fraction = (point: string) => start ? Math.max(0, elapsed(start, point) / span * 100) : 0;
   return <>
     {plan.scheduled.length ? <ul className="schedule">{plan.scheduled.map((item) => <li key={item.upgrade_id}>
-      <div><strong>{title(item.upgrade_id)}</strong><small>{title(item.slot_id)} · {elapsed(item.start,item.end)}h</small></div>
+      <div><strong>{upgradeName(item.upgrade_id)}</strong><small>{title(item.slot_id)} · {Number(elapsed(item.start,item.end).toFixed(2))}h</small></div>
       <div className="bar" aria-label={`${date(item.start)} to ${date(item.end)}`}>
-        {village?.war_window && <span className="war-window" style={{ left: fraction(village.war_window.start) + '%', width: (fraction(village.war_window.end) - fraction(village.war_window.start)) + '%' }}/>}
+        {windows.map((window) => <span key={window.start} className="war-window"
+          style={{ left: fraction(window.start) + '%', width: (fraction(window.end) - fraction(window.start)) + '%' }}/>)}
         <span className={item.slot_id.startsWith('lab') ? 'lab' : ''} style={{ left: fraction(item.start) + '%', width: (fraction(item.end) - fraction(item.start)) + '%' }}/>
       </div>
-      <small>{date(item.start)} · {Object.entries(item.cost).map(([name, amount]) => `${amount} ${name}`).join(', ')}</small>
+      <small>{date(item.start)} – {date(item.end)} · {Object.entries(item.cost).map(([name, amount]) => `${amount.toLocaleString()} ${title(name)}`).join(', ')}</small>
     </li>)}</ul> : <Empty>No upgrades could be scheduled with these inputs.</Empty>}
-    {village?.war_window && <p className="small muted">Amber band marks the war window.</p>}
+    {windows.length > 0 && <p className="small muted">{village?.war_window ? 'Amber marks the war window.' : 'Amber marks estimated CWL protection.'}</p>}
     {plan.deferred.map((item) => <p className="note warning" key={item.upgrade_id}><Badge tone="warning">Deferred</Badge>
-      {title(item.upgrade_id)} · {item.reason_code === 'WAR_HERO_UNAVAILABLE' ? 'Hero needed during war' : title(item.reason_code)}</p>)}
+      {upgradeName(item.upgrade_id)} · {item.reason_code === 'WAR_HERO_UNAVAILABLE' ? 'Hero needed during war' :
+        item.reason_code === 'CWL_HERO_UNAVAILABLE' ? 'No room outside CWL in the 30-day plan' : title(item.reason_code)}</p>)}
   </>;
 }

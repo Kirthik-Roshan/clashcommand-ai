@@ -72,6 +72,8 @@ class VillageState(Snapshot):
     required_hero_ids: list[Identifier]
     war_status: Literal["unknown", "none", "scheduled"]
     war_window: TimeWindow | None = None
+    cwl_windows: list[TimeWindow] = Field(default_factory=list)
+    upgrade_names: dict[Identifier, Identifier] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def consistent_war_status(self) -> Self:

@@ -13,21 +13,21 @@ logger = logging.getLogger(__name__)
 MAX_PROPOSALS = 3
 
 
-def run_fixture_village(store: SqliteStore, run_id: str, catalog: UpgradeCatalog) -> None:
+def run_village(store: SqliteStore, run_id: str, catalog: UpgradeCatalog) -> None:
     store.start_run(run_id)
     try:
         pinned = store.get_run(run_id).input
         village = store.get_village(pinned.id, pinned.version)
-        if village.source != "fixture":
+        if (village.source == "fixture") != (catalog.source == "fixture"):
             store.finish_run(run_id, "needs_input", error=RunError(
                 code="CATALOG_REQUIRED", message="A verified upgrade catalog is required for this village.",
             ))
             return
         _propose_schedule(store, run_id, village, catalog)
     except Exception:
-        logger.exception("Offline village run %s failed", run_id)
+        logger.exception("Village run %s failed", run_id)
         store.finish_run(run_id, "failed", error=RunError(
-            code="VILLAGE_RUN_FAILED", message="The offline village workflow failed.",
+            code="VILLAGE_RUN_FAILED", message="The village planning workflow failed.",
         ))
 
 
@@ -46,9 +46,12 @@ def _propose_schedule(store: SqliteStore, run_id: str, village: VillageState, ca
             id=uuid4().hex, run_id=run_id, kind="village", attempt=attempt, input_version=village.version,
             created_at=datetime.now(timezone.utc), plan=plan,
         )
+        proposal_data = {"proposal_id": proposal.id, "source": village.source}
+        if village.source == "fixture":
+            proposal_data["plan"] = plan.model_dump(mode="json")
         store.append_event(run_id, EventDetails(
             stage="economy", kind="proposal_created", attempt=attempt,
-            data={"proposal_id": proposal.id, "source": "fixture", "plan": plan.model_dump(mode="json")},
+            data=proposal_data,
         ))
 
         started = perf_counter()

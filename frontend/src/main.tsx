@@ -4,7 +4,7 @@ import { Activity, Crosshair, Film, FlaskConical, Hammer, LayoutDashboard, Shiel
 import '@fontsource-variable/inter';
 import '@fontsource-variable/bricolage-grotesque';
 import './styles.css';
-import { api, followRun, getError, reference, terminal, type Run, type RunKind, type Snapshot, type Village } from './api';
+import { api, followRun, getError, reference, terminal, type Run, type RunKind, type Snapshot, type Village, type VillagePlanningInput } from './api';
 import { AgentFlow, AgentRoster, Badge, Empty, ErrorNote, Panel, RunList, Timeline } from './ui';
 import { BattleMemory } from './BattleMemory';
 import { WarRoom, type ScoutSource } from './WarRoom';
@@ -172,6 +172,16 @@ function App() {
     });
   }
 
+  function planHomeVillage(input: VillagePlanningInput) {
+    if (lock.current) return Promise.resolve();
+    setVillage(undefined);
+    return execute('village', async (signal) => {
+      const result = await api<{ village: Village; run_id: string }>('/villages/plans', 'POST', input, signal);
+      setPlannedVillage(result.village);
+      return result;
+    });
+  }
+
   function reloadProgress() {
     if (retryRun) return execute(retryRun.kind, () => Promise.reject(new Error('No prior run')), retryRun.id);
   }
@@ -218,7 +228,7 @@ function App() {
         retry={retries === 'battle' ? () => void reloadProgress() : undefined}
         openLog={() => { if (battle) inspect(battle.run); else navigate('activity'); }}/>}
       {page === 'village' && <VillagePlanner fixture={fixture} plannedVillage={plannedVillage} snapshot={village}
-        busy={Boolean(busyKind)} retry={retries === 'village' ? reloadProgress : undefined} run={submitVillage}/>}
+        busy={Boolean(busyKind)} retry={retries === 'village' ? reloadProgress : undefined} run={submitVillage} planHome={planHomeVillage}/>}
       {page === 'monitor' && <BattleMonitor profile={battle?.run.input.id ?? 'profile-01'}
         runId={battle?.run.status === 'approved' ? battle.run.run_id : undefined}/>}
       {page === 'simulation' && <SimulationLab session={simulator}

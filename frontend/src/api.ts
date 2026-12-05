@@ -1,7 +1,7 @@
 export type Point = { x: number; y: number }
 type Input = { id: string; version: number }
 export type RunKind = 'battle' | 'village'
-export type Mode = 'fixture' | 'gemini'
+export type Mode = 'fixture' | 'gemini' | 'manual'
 export type Phase = 'queued' | 'running' | 'approved' | 'rejected' | 'needs_input' | 'failed'
 export type PointObservation = {
   id: string; building_id: string | null; position: Point | null; confidence: number; source: 'fixture' | 'model';
@@ -45,7 +45,18 @@ export type Village = Input & {
   as_of: string; balances: Record<string, number>; slots: { id: string; kind: 'builder' | 'lab'; available_at: string }[];
   candidate_ids: string[]; required_hero_ids: string[];
   war_status: 'unknown' | 'none' | 'scheduled'; war_window: Interval | null;
+  cwl_windows?: Interval[]; upgrade_names?: Record<string, string>;
 }
+export const villageResources = ['gold', 'elixir', 'dark-elixir'] as const;
+export type VillageResource = typeof villageResources[number];
+export type VillageUpgradeKind = 'building' | 'hero' | 'research';
+export type VillageSuggestion = { name: string; kind: VillageUpgradeKind; reason: string };
+export type VillageReading = { town_hall: number | null; free_builders: number | null;
+  balances: Partial<Record<VillageResource, number>>; suggestions: VillageSuggestion[] };
+export type ConfirmedUpgrade = { name: string; kind: VillageUpgradeKind; level: number;
+  resource: VillageResource; cost: number; duration_minutes: number };
+export type VillagePlanningInput = { balances: Partial<Record<VillageResource, number>>; free_builders: number;
+  lab_ready: boolean; cwl: boolean; upgrades: ConfirmedUpgrade[] };
 export type Simulation = {
   recovery?: import('./BattleMemory').RecoveryView;
   field: { id: string; role: 'hero' | 'troop' | 'defense'; hp: number; position: Point }[];
@@ -62,12 +73,13 @@ export class ApiError extends Error {
   constructor(message: string, readonly code: string, readonly status: number) { super(message) }
 }
 
-export async function api<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
+export async function api<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal, timeout = 12000): Promise<T> {
   const form = body instanceof FormData;
+  const image = body instanceof Blob;
   const response = await fetch('/api/v1' + path, {
-    method, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(12000)]) : AbortSignal.timeout(12000),
-    headers: body !== undefined && !form ? { 'Content-Type': 'application/json' } : undefined,
-    body: form ? body : body === undefined ? undefined : JSON.stringify(body),
+    method, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout),
+    headers: image ? { 'Content-Type': body.type } : body !== undefined && !form ? { 'Content-Type': 'application/json' } : undefined,
+    body: form || image ? body : body === undefined ? undefined : JSON.stringify(body),
   });
   if (!response.ok) {
     const { detail } = await response.json().catch(() => ({}));

@@ -22,7 +22,7 @@ ClashCommand is a local desktop companion for Clash of Clans. Upload an enemy-ba
 | **Battle Intelligence** | Browse profile-scoped battle history, review known outcomes and prior recoveries, and save player feedback. Repeated evidence can inform future planning for the same profile. |
 | **Replay** | Load a local recording or share a desktop window to inspect significant frame changes. Save a player-reviewed outcome and mark a synthetic recording as such. Video stays in the browser during replay review. |
 | **Simulation** | Rehearse with synthetic actors, a timer, and a limited inventory. Step through a scenario, inject damage, cast the demo spell, and inspect the resulting decisions and checkpoints. |
-| **Village** | Use a synthetic village to explore builder and research scheduling, prerequisites, resource constraints, and war windows. The planner can defer a hero upgrade when that hero is needed for war. |
+| **Village** | Upload a Home Village screenshot to get Gemini-ranked upgrade priorities and readable balances. Confirm in-game costs and durations to schedule builders and lab research for the next 30 days. Enable Clan War League participation to protect heroes during an estimated monthly window. A training village is also available. |
 | **Operations Log** | Follow the Scout, Tactician, Critic, and Chief Reviewer through proposals, revisions, validation results, and recorded stage timings. |
 
 ### Try it without a Clan War

@@ -17,7 +17,7 @@ from .game import (
 )
 
 RunKind = Literal["battle", "village"]
-RunMode = Literal["fixture", "gemini"]
+RunMode = Literal["fixture", "gemini", "manual"]
 TerminalStatus = Literal["approved", "rejected", "needs_input", "failed"]
 RunStatus = Literal["queued", "running"] | TerminalStatus
 Stage = Literal["runner", "scout", "tactician", "critic", "economy", "reviewer", "simulation"]
@@ -151,6 +151,7 @@ class RunRequestBase(Contract):
 
 
 class BattleRunRequest(RunRequestBase):
+    mode: Literal["fixture", "gemini"]
     kind: Literal["battle"]
     profile: SnapshotRef
     fixture_id: Identifier | None = None

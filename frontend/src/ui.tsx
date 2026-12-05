@@ -93,7 +93,7 @@ export function RunList({ runs, onSelect }: { runs: Run[]; onSelect: (run: Run) 
   if (!runs.length) return <Empty>Launch a workflow to populate the decision log.</Empty>;
   return <ul className="run-list">{runs.map((run) => <li key={run.run_id}><button onClick={() => onSelect(run)}>
     <span className="tile-icon">{run.kind === 'battle' ? <Swords size={17}/> : <Database size={17}/>}</span>
-    <span><b>{run.kind === 'battle' ? 'Attack analysis' : 'Village schedule'}</b><small>{run.run_id.slice(0, 8)} · {run.mode === 'fixture' ? 'Training fixture' : 'Gemini'}</small></span>
+    <span><b>{run.kind === 'battle' ? 'Attack analysis' : 'Village schedule'}</b><small>{run.run_id.slice(0, 8)} · {run.mode === 'fixture' ? 'Training fixture' : run.mode === 'manual' ? 'Confirmed inputs' : 'Gemini'}</small></span>
     <RunBadge run={run}/><ArrowRight size={15} aria-hidden="true"/>
   </button></li>)}</ul>;
 }

@@ -8,7 +8,17 @@ from ..contracts.runs import (
 from .catalog import UpgradeCatalog, UpgradeSpec
 
 HORIZON = timedelta(hours=24)
+VILLAGE_HORIZON = timedelta(days=30)
 WAR_ISSUE = "WAR_HERO_UNAVAILABLE"
+CWL_ISSUE = "CWL_HERO_UNAVAILABLE"
+
+
+def planning_horizon(village: VillageState) -> timedelta:
+    return HORIZON if village.source == "fixture" else VILLAGE_HORIZON
+
+
+def protected_by_cwl(village: VillageState, start: datetime, end: datetime) -> bool:
+    return any(start < window.end and end > window.start for window in village.cwl_windows)
 
 
 def schedule_upgrades(village: VillageState, ranked_ids: list[str], catalog: UpgradeCatalog) -> UpgradePlan:
@@ -21,7 +31,17 @@ def schedule_upgrades(village: VillageState, ranked_ids: list[str], catalog: Upg
     candidates = set(village.candidate_ids)
     scheduled = []
     deferred = []
-    for upgrade_id in dict.fromkeys(ranked_ids):
+    ordered_ids = list(dict.fromkeys(ranked_ids))
+    if village.cwl_windows:
+        # Fill slots with upgrades that can start now before reserving builders after CWL.
+        def must_wait(upgrade_id: str) -> bool:
+            item = catalog.upgrades.get(upgrade_id)
+            return bool(item and item.hero and protected_by_cwl(
+                village, village.as_of, village.as_of + timedelta(seconds=item.duration_seconds),
+            ))
+
+        ordered_ids.sort(key=must_wait)
+    for upgrade_id in ordered_ids:
         item = catalog.upgrades.get(upgrade_id)
         if item is None or upgrade_id not in candidates:
             reason = "UNKNOWN_UPGRADE"
@@ -29,6 +49,8 @@ def schedule_upgrades(village: VillageState, ranked_ids: list[str], catalog: Upg
             levels.get(target, 0) < level for target, level in item.prerequisites.items()
         ):
             reason = "PREREQUISITE_UNMET"
+        elif village.source == "manual" and any(resource not in balances for resource in item.cost):
+            reason = "RESOURCE_BALANCE_UNKNOWN"
         elif any(amount > balances.get(resource, 0) for resource, amount in item.cost.items()):
             reason = "INSUFFICIENT_RESOURCES"
         else:
@@ -39,7 +61,13 @@ def schedule_upgrades(village: VillageState, ranked_ids: list[str], catalog: Upg
                 ready_at = _prerequisites_ready_at(item, village, completions)
                 start = max(ready_at, free_at[slot_id])
                 end = start + timedelta(seconds=item.duration_seconds)
-                if end <= village.as_of + HORIZON:
+                original_end = end
+                if item.hero:
+                    for window in village.cwl_windows:
+                        if start < window.end and end > window.start:
+                            start, end = window.end, window.end + timedelta(seconds=item.duration_seconds)
+                limit = village.as_of + planning_horizon(village)
+                if end <= limit:
                     scheduled.append(ScheduledUpgrade(
                         upgrade_id=upgrade_id, slot_id=slot_id, start=start, end=end, cost=item.cost,
                     ))
@@ -49,7 +77,7 @@ def schedule_upgrades(village: VillageState, ranked_ids: list[str], catalog: Upg
                     levels[item.target_id] = item.to_level
                     completions.setdefault(item.target_id, []).append((item.to_level, end))
                     continue
-                reason = "OUTSIDE_PLANNING_WINDOW"
+                reason = CWL_ISSUE if original_end <= limit and end > original_end else "OUTSIDE_PLANNING_WINDOW"
         deferred.append(DeferredUpgrade(upgrade_id=upgrade_id, reason_code=reason))
 
     scheduled.sort(key=lambda item: (item.start, item.slot_id, item.upgrade_id))
@@ -111,7 +139,7 @@ def validate_schedule(proposal: VillageProposal, village: VillageState, catalog:
             levels.get(target, 0) < level for target, level in item.prerequisites.items()
         ):
             codes.append("PREREQUISITE_UNMET")
-        if entry.start < village.as_of or entry.end > village.as_of + HORIZON:
+        if entry.start < village.as_of or entry.end > village.as_of + planning_horizon(village):
             codes.append("OUTSIDE_PLANNING_WINDOW")
         if entry.cost != item.cost or entry.end - entry.start != timedelta(seconds=item.duration_seconds):
             codes.append("CATALOG_MISMATCH")
@@ -123,6 +151,8 @@ def validate_schedule(proposal: VillageProposal, village: VillageState, catalog:
                 codes.append("UNKNOWN_WAR_WINDOW")
             elif war is not None and entry.start < war.end and entry.end > war.start:
                 codes.append(WAR_ISSUE)
+        if item.hero and protected_by_cwl(village, entry.start, entry.end):
+            codes.append(CWL_ISSUE)
         if codes:
             issues.extend(_issue(code, path, entry.upgrade_id) for code in codes)
             continue

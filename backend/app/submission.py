@@ -52,6 +52,23 @@ def _parse_metadata(raw: str | bytes | bytearray) -> RunRequest:
         )) from None
 
 
+async def read_screenshot(request: Request) -> Screenshot:
+    media_type = request.headers.get("content-type", "").split(";", maxsplit=1)[0].strip().lower()
+    if media_type not in IMAGE_FORMATS:
+        raise HTTPException(status_code=415, detail={
+            "code": "UNSUPPORTED_IMAGE_TYPE", "message": "Upload a PNG or JPEG screenshot.",
+        })
+    content = bytearray()
+    try:
+        async for chunk in _bounded_body(request, MAX_IMAGE_BYTES):
+            content.extend(chunk)
+    except BodyTooLarge:
+        raise HTTPException(status_code=413, detail={
+            "code": "UPLOAD_TOO_LARGE", "message": "The image exceeds 5 MiB.",
+        }) from None
+    return Screenshot(bytes(content), media_type)
+
+
 async def parse_submission(request: Request) -> RunSubmission:
     media_type = request.headers.get("content-type", "").split(";", maxsplit=1)[0].strip().lower()
     try:
