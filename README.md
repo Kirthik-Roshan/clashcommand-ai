@@ -32,6 +32,16 @@ ClashCommand is a local desktop companion for Clash of Clans. Upload an enemy-ba
 3. Open **Battle Intelligence** to review those synthetic sessions and save feedback.
 4. Open **Replay** and load the [bundled motion test clip](frontend/tests/fixtures/recorded-frame-change.mp4) to see local frame-change detection. To test the real Scout integration, configure Gemini and upload a saved enemy-base screenshot.
 
+### Test Gemini Live with a recording
+
+With Gemini Live configured in the root `.env`, put a local gameplay clip under `.local` and run this from the repository root.
+
+```powershell
+.\.venv\Scripts\python.exe -m backend.replay_live_check .local\world-finals-einstein.mp4 --start 6 --seconds 17
+```
+
+The check sends sampled frames through the same Live coach used for Android, then prints captions, audio byte counts, and first-caption latency. It marks the clip as an active battle so you can test Live independently of USB and HUD recognition. Add `--fixed` to compare with fixed sampling. Choose uninterrupted gameplay and review captions against the footage to judge their accuracy. The [World Championship attack at 15:45](https://www.youtube.com/watch?v=_LFHls1cOcU&t=945s) is an example source. The clip stays local, and sampled frames go to Gemini.
+
 ## How it works
 
 React and Tailwind CSS render the interface. FastAPI serves the built frontend and the API from the same address. SQLite stores local battle history and agent decisions.
