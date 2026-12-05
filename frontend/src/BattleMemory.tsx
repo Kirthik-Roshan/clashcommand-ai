@@ -85,7 +85,10 @@ export function BattleMemory({ profile }: { profile: string }) {
   return <div className="two-col">
     <Panel title="Battle history" icon={<History/>}>
       {error && <ErrorNote message={error}/>}
-      {!memory ? !error && <p role="status">Loading battles?</p> : !memory.battles.length && <Empty>No battles recorded for this profile.</Empty>}
+      {!memory ? !error && <p role="status">Loading battles…</p> : !memory.battles.length && <Empty>
+        No battles recorded for this profile. Start a <a href="#/simulation">Simulation</a>, save a review in <a href="#/monitor">Replay</a>,
+        or start live coaching and let it detect an active battle. Screenshot analysis creates an attack plan in the Operations Log.
+      </Empty>}
       {memory?.battles.map((battle) => <details className="review-details" key={battle.id}>
         <summary>{battle.synthetic ? 'Synthetic ' + battle.source : title(battle.source)} ? {new Date(battle.started_at).toLocaleString()}</summary>
         <p>{battle.outcome ?? 'Outcome unknown'} ? {battle.observation_source}</p>
