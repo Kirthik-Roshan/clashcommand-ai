@@ -254,6 +254,8 @@ class GeminiScout:
         payload = {
             "inventory": inventory.model_dump(),
             "max_troop_housing": capacity.max_troop_housing,
+            "planning_town_hall": capacity.planning_town_hall,
+            "capacity_source": capacity.source,
             "suggested_army_catalog": slots if suggest_army else {},
             "visible_structures": [
                 item.model_dump(include={"id", "building_id", "position", "confidence"}, mode="json")
@@ -270,11 +272,13 @@ class GeminiScout:
             "Describe the action, the target, and the condition to proceed for each phase. Add conditional hero or siege support "
             "only if available, and give spell placements and triggers where useful. Reserve troops for cleanup and never exceed "
             "each plan's declared spell inventory. If troop inventory is declared, use only those troops and counts. "
+            "When capacity_source is reference, plan named troops within that reference budget even though the actual "
+            "Town Hall is unknown. Never claim the reference Town Hall was recognized in the image. "
             "If suggested_army_catalog is provided, choose a complete army with exact catalog names and quantities in every "
             "deploy order. The sum of quantity times housing for all deploy orders must fit max_troop_housing independently "
             "for each candidate. Aim to use most of the capacity. No extra troops outside the deployment list. "
             "If neither troop inventory nor a catalog is available, troop orders stay conditional. Spells without declared counts remain conditional. "
-            "Use full-frame 0?1 coordinates with a top-left origin. Mark deployable map edges, never game buttons, HUD, "
+            "Use full-frame coordinates from 0 to 1 with a top-left origin. Mark deployable map edges, never game buttons, HUD, "
             "or decorative borders. Use plausible spell targets. Provide approximate ordered seconds or null for situational cues. "
             "Do not name players, infer hidden traps or levels, or guarantee an outcome. Ground threats using supplied observation IDs. If no IDs were supplied, return an empty threats array and plan from the image itself. Never invent observation IDs. "
             'Return only JSON with this shape: {"candidates":[{"strategy":{"name":"...","approach":"...",'

@@ -9,6 +9,9 @@ CAMP_LIMITS = dict(enumerate(
     (20, 30, 70, 80, 135, 150, 200, 200, 220, 240, 260, 280, 300, 300, 320, 320, 340, 352, 352), 1,
 ))
 
+# Use a clearly labeled reference army when neither Town Hall is known.
+REFERENCE_TOWN_HALL = 13
+
 # (Minimum Town Hall for unlock, housing per troop).
 # https://clash-of-clans.1337wiki.com/troops/
 TROOPS = {
@@ -28,9 +31,16 @@ def resolve_capacity(inventory: BattleInventory, observations: list[BuildingObse
     readings = {item.town_hall_level for item in observations if item.building_id == "town-hall"
                 and item.position is not None and item.confidence >= .8 and item.town_hall_level in CAMP_LIMITS}
     enemy = readings.pop() if len(readings) == 1 else None
-    level = inventory.player_town_hall or enemy
+    if inventory.player_town_hall is not None:
+        level, source = inventory.player_town_hall, "player"
+    elif enemy is not None:
+        level, source = enemy, "enemy"
+    elif not inventory.troops:
+        level, source = REFERENCE_TOWN_HALL, "reference"
+    else:
+        level, source = None, "unknown"
     return ArmyCapacity(enemy_town_hall=enemy, planning_town_hall=level, max_troop_housing=CAMP_LIMITS.get(level),
-                        source="player" if inventory.player_town_hall else "enemy" if enemy else "unknown")
+                        source=source)
 
 
 def troop_spaces(town_hall: int | None) -> dict[str, int]:

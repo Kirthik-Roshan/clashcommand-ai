@@ -224,15 +224,17 @@ export function WarRoom({
         {approved && capacity && <div className="strategy-brief">
           <h3>Army composition</h3>
           <p className="small">Enemy Town Hall {capacity.enemy_town_hall ? 'estimated at ' + capacity.enemy_town_hall : 'unknown'}.
-            {capacity.max_troop_housing != null && <> Planning for TH {capacity.planning_town_hall} ({capacity.source === 'enemy' ? 'same level assumed' : 'your selection'}).</>}
+            {capacity.max_troop_housing != null && <> {capacity.source === 'reference' ? 'Reference army for' : 'Planning for'} TH {capacity.planning_town_hall}
+              {capacity.source === 'enemy' ? ' (same level assumed)' : capacity.source === 'player' ? ' (your selection)' : ''}.</>}
           </p>
           {capacity.max_troop_housing != null && <p className="small"><b>{approved.troop_housing_used != null ?
             approved.troop_housing_used + ' / ' + capacity.max_troop_housing + ' housing used' :
             capacity.max_troop_housing + ' max troop housing'}</b> with maxed Army Camps.</p>}
+          {capacity.source === 'reference' && <p className="small muted">Your actual capacity is unknown. Set Your Town Hall before analyzing to check the fit.</p>}
           {Object.keys(approved.army).length > 0 ? <ul className="readout">{Object.entries(approved.army).map(([name, amount]) =>
             <li key={name}><b>{name}</b><span>{amount}</span></li>)}</ul>
             : <p className="small muted">Choose your Town Hall and analyze again for named troops if the level could not be read.</p>}
-          {Object.keys(approved.spells).length > 0 && <p className="small">Spells {Object.entries(approved.spells).map(([name, amount]) => amount + ' ? ' + name).join(', ')}</p>}
+          {Object.keys(approved.spells).length > 0 && <p className="small">Spells {Object.entries(approved.spells).map(([name, amount]) => amount + ' x ' + name).join(', ')}</p>}
         </div>}
         {approved?.strategy && observations.length === 0 && <p className="small muted">
           Planned from the screenshot. No Scout structure markers were verified for this run.

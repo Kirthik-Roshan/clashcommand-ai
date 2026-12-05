@@ -41,7 +41,7 @@ class ArmyCapacity(Contract):
     enemy_town_hall: TownHallLevel | None = None
     planning_town_hall: TownHallLevel | None = None
     max_troop_housing: Count | None = None
-    source: Literal["player", "enemy", "unknown"] = "unknown"
+    source: Literal["player", "enemy", "reference", "unknown"] = "unknown"
 
 
 class BattleInventory(Contract):

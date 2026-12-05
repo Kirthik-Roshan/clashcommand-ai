@@ -21,7 +21,7 @@ export type Upgrade = Interval & { upgrade_id: string; slot_id: string; cost: Re
 export type Schedule = { scheduled: Upgrade[]; deferred: { upgrade_id: string; reason_code: string }[] }
 export type Policy = { id: string; actor_id: string; hp_threshold: number };
 export type ArmyCapacity = { enemy_town_hall: number | null; planning_town_hall: number | null;
-  max_troop_housing: number | null; source: 'player' | 'enemy' | 'unknown' };
+  max_troop_housing: number | null; source: 'player' | 'enemy' | 'reference' | 'unknown' };
 export type BattleResult = { kind: 'battle'; plan: Plan; observations: PointObservation[]; alternate_entry?: Point | null; alternatives?: Plan[]; army_capacity?: ArmyCapacity | null; contingency?: Policy | null }
 export type VillageResult = { kind: 'village'; plan: Schedule }
 export type Run = {

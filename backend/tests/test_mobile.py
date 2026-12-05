@@ -233,7 +233,7 @@ class MobileRouteTests(TestCase):
         self.assertTrue(validate_attack(proposal, profile, [observed], fixture.catalog,
                                         BattleInventory(player_town_hall=15)).passed)
 
-    def test_advisory_falls_back_to_tactician_when_scout_cannot_parse(self):
+    def test_unknown_town_hall_still_produces_named_armies_when_scout_fails(self):
         primary = self.strategy(.25, "West funnel")
         alternate = self.strategy(.75, "East funnel")
         for candidate in (primary, alternate):
@@ -243,12 +243,20 @@ class MobileRouteTests(TestCase):
             generate = connect.return_value.__enter__.return_value.models.generate_content
             generate.side_effect = [SimpleNamespace(text=output) for output in ("bad output", "bad output", response)]
             capture = self.client.post(self.root + "/capture", json={"confirm_coverage": True,
-                "inventory": {"player_town_hall": 14, "spells": {"Rage": 1}}})
+                "inventory": {"spells": {"Rage": 1}}})
             run = self.client.get("/api/v1/runs/" + capture.headers["X-Clash-Run"]).json()
         self.assertEqual(run["status"], "approved", run.get("error"))
         self.assertEqual(run["result"]["observations"], [])
-        self.assertEqual(run["result"]["army_capacity"]["max_troop_housing"], 300)
-        self.assertEqual(len(run["result"]["alternatives"]), 1)
+        result = run["result"]
+        self.assertIsNone(result["army_capacity"]["enemy_town_hall"])
+        self.assertEqual(result["army_capacity"]["source"], "reference")
+        self.assertEqual(result["army_capacity"]["max_troop_housing"], 300)
+        self.assertEqual(len(result["alternatives"]), 1)
+        for plan in [result["plan"], *result["alternatives"]]:
+            self.assertEqual(plan["army"], {"Dragon": 4})
+            self.assertEqual(plan["troop_housing_used"], 80)
+        payload = json.loads(generate.call_args.kwargs["contents"][1])
+        self.assertEqual(payload["suggested_army_catalog"]["Dragon"], 20)
 
     def test_android_capture_uses_the_same_scout_to_reviewer_workflow(self):
         observations = '{"observations":[{"building_id":"town-hall","position":{"x":0.5,"y":0.46},"confidence":0.92}]}'
