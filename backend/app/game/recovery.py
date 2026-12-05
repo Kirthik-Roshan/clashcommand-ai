@@ -72,7 +72,8 @@ def checkpoints(plan: AttackPlan | None, simulation: bool = False) -> RecoveryVi
             ))
     elif plan:
         phases.extend(Checkpoint(
-            id=f"order-{index}", phase=f"~{order.after_seconds}s" if order.after_seconds is not None else "On cue",
+            id=f"order-{index}", phase=order.phase.title() if order.phase else (
+                f"~{order.after_seconds}s" if order.after_seconds is not None else "On cue"),
             expected=order.cue, units=[order.unit] if order.unit else [],
             completion="Deployment or cast verified", failure="Deviation supported by gameplay evidence",
             status="uncertain",

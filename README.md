@@ -15,7 +15,7 @@ ClashCommand is a local desktop companion for Clash of Clans. Upload an enemy-ba
 | Workspace | What you can do |
 | --- | --- |
 | **Scout Board** | Upload a PNG or JPEG up to 5 MiB, capture the Android preview manually, or let the app grab a stable screenshot when it recognizes the in-game Scout screen. Confirm the entire enemy base is visible before starting analysis. |
-| **Attack Orders** | Inspect the suggested entry point, deployment order, and spell placement on the screenshot. Enter your army and spell counts to get recommendations checked against that inventory. With empty inventory fields, the model gives conditional advice. |
+| **Attack Orders** | Compare the primary and alternate strategies on the screenshot, from funnel and entry to the core push and cleanup. Enter your army and spell counts to get recommendations checked against that inventory. With empty inventory fields, the model gives conditional advice. |
 | **Live Battle and voice** | Mirror an authorized Android phone over USB and opt in to Gemini Live for spoken callouts and captions. The latest approved plan can provide context. Use the mute control or stop coaching while the local mirror stays available. |
 | **AI Resource Monitor** | Choose Fixed or Adaptive sampling before coaching. Review cloud FPS, transmitted and skipped frames, token usage, remaining budget, quota events, and estimated cost when pricing is configured. |
 | **Strategy Recovery** | See the original plan, checkpoint status, supporting observations, and validation history. The simulator demonstrates a checked hero-ability recommendation and a Critic-approved spell-free revision. Live coaching tracks locally recognized battle phases. |

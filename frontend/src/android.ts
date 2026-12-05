@@ -9,7 +9,7 @@ export type MobileView = {
   transport: 'video' | 'snapshots'; notice: string | null;
   width: number | null; height: number | null; coverage: 'confirmation_required' | 'unknown';
 };
-export type Inventory = { troops: Record<string, number>; spells: Record<string, number> };
+export type Inventory = { troops: Record<string, number>; spells: Record<string, number>; player_town_hall?: number };
 type Caption = { id: number; text: string; latency: number | null };
 export type SamplingMode = 'adaptive' | 'fixed';
 
@@ -232,7 +232,7 @@ export function useLiveCoach(session: MobileView | undefined) {
     cursor.current = time + buffer.duration;
   }
 
-  function start(runId?: string) {
+  function start(runId?: string, strategyIndex = 0) {
     if (!sessionId || ws.current) return;
     setResources(undefined); setRecovery(undefined); setError(''); setCaptions([]); setPhase(''); setStatus('connecting');
     turn.current = ++serial.current;
@@ -244,6 +244,7 @@ export function useLiveCoach(session: MobileView | undefined) {
     const url = new URL(path, location.href);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     if (runId) url.searchParams.set('run_id', runId);
+    if (strategyIndex) url.searchParams.set('strategy_index', String(strategyIndex));
     url.searchParams.set('mode', samplingMode);
     const socket = new WebSocket(url);
     socket.binaryType = 'arraybuffer';

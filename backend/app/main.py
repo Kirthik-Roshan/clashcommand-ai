@@ -71,6 +71,8 @@ def create_app(database_path: Path | None = None) -> FastAPI:
         resources = ResourceManager(json.loads(setting("GEMINI_MODEL_LIMITS", "{}")),
                                     int(setting("GEMINI_REST_SLOTS", "2")), int(setting("GEMINI_LIVE_SLOTS", "1")),
                                     pricing=json.loads(setting("GEMINI_MODEL_PRICING", "{}")))
+        application.state.resources = resources
+        application.state.scout_model = model if key and model else None
         application.state.scout = GeminiScout(key, model, resources) if key and model else None
         live_model = setting("GEMINI_LIVE_MODEL")
         sampling = SamplingSettings(*(float(setting(name, default)) for name, default in (
@@ -141,6 +143,12 @@ def create_app(database_path: Path | None = None) -> FastAPI:
     @app.get("/api/v1/config")
     def configuration(http_request: Request) -> dict[str, bool]:
         return {"gemini_configured": http_request.app.state.scout is not None}
+
+    @app.get("/api/v1/resource-usage")
+    def resource_usage(http_request: Request) -> dict:
+        state = http_request.app.state
+        return {"rest": state.resources.rest_snapshot(),
+                "limiter": state.resources.status("rest", state.scout_model) if state.scout_model else None}
 
     @app.get("/api/v1/runs")
     def recent_runs(limit: Annotated[int, Query(ge=1, le=50)] = 12) -> list[RunView]:

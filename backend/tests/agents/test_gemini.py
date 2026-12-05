@@ -89,6 +89,32 @@ class GeminiWorkflowTests(unittest.TestCase):
         first_plan = json.loads(self.provider.call_args_list[1].kwargs["contents"][1])
         self.assertIn("early_spell_expenditure", {item["kind"] for item in first_plan["historical_patterns_for_planning_only"]})
 
+    def test_scout_retries_truncated_json_and_retains_valid_observations(self):
+        self.provider.side_effect = [
+            SimpleNamespace(text='{"observations":[{"building_id":'),
+            SimpleNamespace(text='```json\n{"observations":[{"building_id":"Town Hall","position":{"x":0.7,"y":0.5},'
+                                 '"confidence":0.95,"town_hall_level":"TH 13"},'
+                                 '{"building_id":"unknown","position":{"x":17,"y":0.3},"confidence":0.8}]}\n```'),
+        ]
+        run, _ = self.read_run(self.upload())
+        self.assertEqual(run["status"], "approved")
+        self.assertEqual(self.provider.call_count, 2)
+        observation, = run["result"]["observations"]
+        self.assertEqual((observation["building_id"], observation["town_hall_level"]), ("town-hall", 13))
+
+    def test_scout_json_mode_records_rest_usage_without_live_coaching(self):
+        self.provider.return_value = SimpleNamespace(
+            text='{"observations":[]}', usage_metadata=SimpleNamespace(prompt_token_count=50, candidates_token_count=8,
+                                                                      total_token_count=58),
+        )
+        run, _ = self.read_run(self.upload())
+        self.assertEqual(run["status"], "needs_input")
+        config = self.provider.call_args.kwargs["config"]
+        self.assertEqual(config.response_mime_type, "application/json")
+        self.assertIn("observations", config.response_json_schema["properties"])
+        usage = self.client.get("/api/v1/resource-usage").json()["rest"]["test-scout"]
+        self.assertEqual((usage["requests"], usage["turns"], usage["actual"]["total"]), (1, 1, 58))
+
     def test_empty_observations_need_a_clearer_image(self):
         self.provider.return_value = SimpleNamespace(text='{"observations": []}')
         run, _ = self.read_run(self.upload())

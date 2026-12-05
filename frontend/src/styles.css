@@ -151,6 +151,14 @@ main { max-width:1540px; margin:auto; padding:24px var(--gutter) 40px; }
 .map-pin[aria-pressed='true'] { outline:2px solid #fff8ec; outline-offset:3px; z-index:1; }
 .defense-pin { width:13px; height:13px; background:#1c5269; border:1px solid #c5e8ff; pointer-events:auto; }
 .scout-orders { min-width:0; }
+.strategy-picker { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
+.strategy-choice { flex:1 1 145px; align-items:flex-start; flex-direction:column; text-align:left; }
+.strategy-choice small { font-size:.69rem; opacity:.75; }
+.strategy-choice[aria-pressed=true] { background:#f4bc52; color:#30202a; border-color:#a96e22; }
+.strategy-brief { display:grid; gap:8px; margin:12px 0; }
+.strategy-brief dt { font-weight:700; }
+.strategy-brief dd { margin:0; }
+.order-phase { margin:12px 0 5px; font-size:.8rem; }
 .war-room > .recovery-monitor { grid-column:1 / -1; }
 .resource-monitor { grid-column:1 / -1; min-width:0; }
 .resource-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:12px; }

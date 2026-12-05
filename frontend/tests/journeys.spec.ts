@@ -11,10 +11,14 @@ const mockResult = {
   run: { run_id: 'test-scout', kind: 'battle', mode: 'gemini', status: 'approved',
     input: { id: 'profile-01', version: 1, catalog_version: 'declared-inventory-v1' }, error: null,
     result: { kind: 'battle', advisory: true, observations: [], plan: { army: {}, spells: {}, hero_ids: [],
+      strategy: { name: 'West funnel', approach: 'Clear the west edge before entering.', tradeoff: 'Longer path into the core.', fallback: 'Save the cleanup group if the core stalls.' },
       entry: { x: .2, y: .83 }, callouts: [], orders: [
         { kind: 'deploy', position: { x: .37, y: .57 }, after_seconds: 5, unit: null, quantity: null, cue: 'Deploy on the open flank.' },
         { kind: 'spell', position: { x: .56, y: .46 }, after_seconds: 24, unit: null, quantity: null, cue: 'Commit a spell when the group reaches the core.' },
-      ] } } },
+      ] }, alternatives: [{ army: {}, spells: {}, hero_ids: [], entry: { x: .8, y: .68 }, callouts: [],
+        strategy: { name: 'East pressure', approach: 'Open the attack from the east.', tradeoff: 'Narrower entry.', fallback: 'Hold the main force until the outer buildings fall.' },
+        orders: [{ kind: 'deploy', phase: 'funnel', position: { x: .79, y: .6 }, after_seconds: 0, unit: null, quantity: null, cue: 'Clear the east edge.' }],
+      }] } },
   panel_events: [], activity: { next_after: 0, events: [] },
 };
 
@@ -56,6 +60,10 @@ test('Scan USB reports an empty scan and recognizes a phone after authorization'
 });
 
 test('screenshot upload sends advisory request and placement stays aligned on resize', async ({ page }) => {
+  await page.route('**/api/v1/resource-usage', (route) => route.fulfill({ json: {
+    limiter: ['ready', 0], rest: { 'test-scout': { requests: 2, turns: 2, actual: { input: 80, output: 12 },
+      estimated_visual: 0, estimated: 0, latency_ms: 11, cost: null } },
+  } }));
   await page.route('**/api/v1/config', (route) => route.fulfill({ json: { gemini_configured: true } }));
   await page.route('**/api/v1/runs', async (route) => {
     if (route.request().method() !== 'POST') return route.continue();
@@ -71,6 +79,7 @@ test('screenshot upload sends advisory request and placement stays aligned on re
   await page.getByLabel('Troops on hand').fill('Dragon x 4');
   await page.getByRole('button', { name: 'Analyze screenshot' }).click();
   await expect(page.getByText('Strategy ready')).toBeVisible();
+  await expect(page.getByText('80 / 12', { exact: true })).toBeVisible();
   await expect(page.getByText('~24s in')).toBeVisible();
 
   const map = page.locator('.scout-image');
@@ -85,6 +94,12 @@ test('screenshot upload sends advisory request and placement stays aligned on re
   await aligned();
   await marker.click();
   await expect(page.getByRole('button', { name: /Spell placement/ })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: /East pressure/ }).click();
+  await expect(page.getByText('Open the attack from the east.')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Build the funnel' })).toBeVisible();
+  await expect(marker).toHaveCount(0);
+  await expect(page.locator('.entry-pin')).toHaveCSS('left', /px/);
+  await expect(page.locator('.entry-pin')).toHaveAttribute('style', /left: 80%/);
 });
 
 test('Android preview, automatic local screenshot, callouts and disconnect share the War Room', async ({ page }) => {
@@ -119,6 +134,7 @@ test('Android preview, automatic local screenshot, callouts and disconnect share
   await page.route('**/api/v1/runs/test-scout/dashboard*', (route) => route.fulfill({ json: mockResult }));
   await page.routeWebSocket('**/api/v1/mobile/sessions/android-test/coach*', (socket) => {
     expect(new URL(socket.url()).searchParams.get('mode')).toBe('fixed');
+    expect(new URL(socket.url()).searchParams.get('strategy_index')).toBe('1');
     socket.send(JSON.stringify({ type: 'status', phase: 'BATTLE_ACTIVE', message: 'Connected' }));
     socket.send(JSON.stringify({ type: 'resources', mode: 'fixed', operating: 'cloud', reason: null, fps: 1,
       captured: 20, transmitted: 10, skipped: 10, baseline: 10, adaptive: 4, reduction: 60, budget: 2000,
@@ -140,6 +156,7 @@ test('Android preview, automatic local screenshot, callouts and disconnect share
   await page.getByRole('button', { name: 'Analyze screenshot' }).click();
   await expect(page.getByRole('button', { name: 'Recommended entry' })).toBeVisible();
   await page.getByLabel('Cloud sampling', { exact: true }).selectOption('fixed');
+  await page.getByRole('button', { name: /East pressure/ }).click();
   await page.getByRole('button', { name: 'Start live coaching' }).click();
   await expect(page.getByRole('heading', { name: 'AI Resource Monitor' })).toBeVisible();
   await expect(page.getByText('60% frame reduction', { exact: false })).toBeVisible();

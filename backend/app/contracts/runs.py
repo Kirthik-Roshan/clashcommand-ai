@@ -11,6 +11,7 @@ from .game import (
     Point,
     SnapshotRef,
     TimeWindow,
+    TownHallLevel,
     UtcTimestamp,
     Version,
 )
@@ -36,13 +37,33 @@ OrderCount = Annotated[int, Field(strict=True, ge=1, le=350)]
 OrderText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 
 
+class ArmyCapacity(Contract):
+    enemy_town_hall: TownHallLevel | None = None
+    planning_town_hall: TownHallLevel | None = None
+    max_troop_housing: Count | None = None
+    source: Literal["player", "enemy", "unknown"] = "unknown"
+
+
 class BattleInventory(Contract):
+    player_town_hall: TownHallLevel | None = None
     troops: dict[UnitName, OrderCount] = Field(default_factory=dict, max_length=20)
     spells: dict[UnitName, OrderCount] = Field(default_factory=dict, max_length=12)
 
 
+AttackPhase = Literal["funnel", "entry", "core", "cleanup"]
+ATTACK_PHASES: tuple[AttackPhase, ...] = ("funnel", "entry", "core", "cleanup")
+
+
+class StrategyBrief(Contract):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
+    approach: OrderText
+    tradeoff: OrderText
+    fallback: OrderText
+
+
 class TacticalOrder(Contract):
     kind: Literal["deploy", "spell"]
+    phase: AttackPhase | None = None
     position: Point
     after_seconds: Annotated[int, Field(strict=True, ge=0, le=180)] | None = None
     cue: OrderText
@@ -63,6 +84,8 @@ class AttackPlan(Contract):
     entry: Point
     callouts: list[Callout]
     orders: list[TacticalOrder] = Field(default_factory=list, max_length=12)
+    strategy: StrategyBrief | None = None
+    troop_housing_used: Count | None = None
 
 
 class ScheduledUpgrade(TimeWindow):
@@ -163,6 +186,8 @@ class BattleResult(Contract):
     observations: list[BuildingObservation]
     plan: AttackPlan
     alternate_entry: Point | None = None
+    alternatives: list[AttackPlan] = Field(default_factory=list, max_length=2)
+    army_capacity: ArmyCapacity | None = None
     contingency: AbilityPolicy | None = None
     advisory: bool = False
 

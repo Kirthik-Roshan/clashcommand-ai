@@ -1,4 +1,5 @@
 import asyncio
+import json
 from contextlib import closing
 from io import BytesIO
 import os
@@ -191,15 +192,70 @@ class MobileRouteTests(TestCase):
         self.assertEqual(self.client.get(uri + str(snapshot.sequence + 1)).status_code, 404)
         self.assertEqual(self.client.get("/api/v1/runs").json(), [])
 
+    @staticmethod
+    def strategy(x, name):
+        phases = ("funnel", "entry", "core", "cleanup")
+        orders = [dict(kind="deploy", phase=phase, position=dict(x=x + index * .015, y=.85 - index * .08),
+                       after_seconds=index * 10, cue=f"Commit one Dragon for {phase}.", unit="Dragon", quantity=1)
+                  for index, phase in enumerate(phases)]
+        orders.insert(3, dict(kind="spell", phase="core", position=dict(x=.47, y=.59), after_seconds=24,
+                              cue="When the group enters the core.", unit="Rage", quantity=1))
+        return dict(entry=dict(x=x, y=.86), orders=orders, threats=["vision-1"],
+                    strategy=dict(name=name, approach="Push toward the center.", tradeoff="Longer path to the core.",
+                                  fallback="Hold the cleanup troop if the center stalls."))
+
+    def test_generated_army_uses_detected_town_hall_capacity(self):
+        from backend.app.agents.gemini import AdvisoryPlan, GeminiScout
+        from backend.app.contracts.game import BuildingObservation
+        from backend.app.contracts.runs import BattleInventory, BattleProposal
+        from backend.app.game.army_capacity import resolve_capacity, troop_spaces
+        from backend.app.game.attack import validate_attack
+        from datetime import datetime, timezone
+
+        fixture = self.app.state.battle_fixture
+        profile = self.app.state.battle_store.get_profile("profile-01")
+        observed = BuildingObservation(id="vision-1", building_id="town-hall", town_hall_level=13,
+                                       position={"x": .5, "y": .5}, confidence=.95, source="model",
+                                       observed_at=datetime.now(timezone.utc))
+        inventory = BattleInventory()
+        capacity = resolve_capacity(inventory, [observed])
+        self.assertEqual(capacity.max_troop_housing, 300)
+        seed = self.strategy(.25, "West funnel")
+        seed["orders"] = [order for order in seed["orders"] if order["kind"] == "deploy"]
+        for order in seed["orders"]:
+            order["quantity"] = 4
+        plan = GeminiScout._attack_plan(AdvisoryPlan.model_validate(seed), {observed.id: observed},
+                                       troop_spaces(capacity.planning_town_hall))
+        proposal = BattleProposal(id="proposal", run_id="run", attempt=1, input_version=profile.version,
+                                  created_at=datetime.now(timezone.utc), kind="battle", plan=plan)
+        self.assertEqual(plan.troop_housing_used, 320)
+        self.assertFalse(validate_attack(proposal, profile, [observed], fixture.catalog, inventory).passed)
+        self.assertTrue(validate_attack(proposal, profile, [observed], fixture.catalog,
+                                        BattleInventory(player_town_hall=15)).passed)
+
+    def test_advisory_falls_back_to_tactician_when_scout_cannot_parse(self):
+        primary = self.strategy(.25, "West funnel")
+        alternate = self.strategy(.75, "East funnel")
+        for candidate in (primary, alternate):
+            candidate["threats"] = []
+        response = json.dumps({"candidates": [primary, alternate]})
+        with patch("backend.app.agents.gemini.genai.Client") as connect:
+            generate = connect.return_value.__enter__.return_value.models.generate_content
+            generate.side_effect = [SimpleNamespace(text=output) for output in ("bad output", "bad output", response)]
+            capture = self.client.post(self.root + "/capture", json={"confirm_coverage": True,
+                "inventory": {"player_town_hall": 14, "spells": {"Rage": 1}}})
+            run = self.client.get("/api/v1/runs/" + capture.headers["X-Clash-Run"]).json()
+        self.assertEqual(run["status"], "approved", run.get("error"))
+        self.assertEqual(run["result"]["observations"], [])
+        self.assertEqual(run["result"]["army_capacity"]["max_troop_housing"], 300)
+        self.assertEqual(len(run["result"]["alternatives"]), 1)
+
     def test_android_capture_uses_the_same_scout_to_reviewer_workflow(self):
         observations = '{"observations":[{"building_id":"town-hall","position":{"x":0.5,"y":0.46},"confidence":0.92}]}'
-        order = (
-            '{"entry":{"x":0.25,"y":0.86},"orders":['
-            '{"kind":"deploy","position":{"x":0.34,"y":0.7},"after_seconds":0,"cue":"Clear the outside corner.",'
-            '"unit":"Dragon","quantity":4},'
-            '{"kind":"spell","position":{"x":0.47,"y":0.59},"after_seconds":24,"cue":"When the group enters the core.",'
-            '"unit":"Rage","quantity":1}],"threats":["vision-1"]}'
-        )
+        primary = self.strategy(.25, "West funnel")
+        duplicate = self.strategy(.26, "Nearly identical entry")
+        alternate = self.strategy(.75, "East funnel")
+        order = json.dumps({"candidates": [primary, duplicate, alternate]})
         with patch("backend.app.agents.gemini.genai.Client") as connect:
             generate = connect.return_value.__enter__.return_value.models.generate_content
             generate.side_effect = [SimpleNamespace(text=observations), SimpleNamespace(text=order)]
@@ -212,7 +268,19 @@ class MobileRouteTests(TestCase):
             dashboard = self.client.get("/api/v1/runs/" + capture.headers["X-Clash-Run"] + "/dashboard").json()
             self.assertEqual(dashboard["run"]["status"], "approved")
             self.assertTrue(dashboard["run"]["result"]["advisory"])
-            self.assertEqual(dashboard["run"]["result"]["plan"]["orders"][1]["after_seconds"], 24)
+            result = dashboard["run"]["result"]
+            self.assertEqual(result["plan"]["orders"][3]["after_seconds"], 24)
+            self.assertEqual([item["strategy"]["name"] for item in result["alternatives"]], ["East funnel"])
+            coached = []
+
+            class Coach:
+                async def run(self, mirror, plan, emit, audio):
+                    coached.append(plan.strategy.name)
+
+            self.app.state.live_coach = Coach()
+            with self.client.websocket_connect(self.root + "/coach?strategy_index=1&run_id=" + capture.headers["X-Clash-Run"]) as live:
+                self.assertEqual(live.receive()["type"], "websocket.close")
+            self.assertEqual(coached, ["East funnel"])
             self.assertEqual({event["stage"] for event in dashboard["activity"]["events"]},
                              {"runner", "scout", "tactician", "critic", "reviewer"})
             self.assertEqual(generate.call_count, 2)
@@ -266,10 +334,10 @@ class MobileRouteTests(TestCase):
 
     def test_rejects_advisory_orders_above_the_declared_inventory(self):
         sights = '{"observations":[{"building_id":"town-hall","position":{"x":0.5,"y":0.5},"confidence":0.96}]}'
-        order = (
-            '{"entry":{"x":0.2,"y":0.8},"orders":[{"kind":"deploy","position":{"x":0.2,"y":0.8},'
-            '"cue":"Open from the side.","unit":"Dragon","quantity":9}],"threats":[]}'
-        )
+        candidate = self.strategy(.2, "West funnel")
+        candidate["orders"][0]["quantity"] = 9
+        candidate["orders"] = candidate["orders"][:1]
+        order = json.dumps({"candidates": [candidate]})
         with patch("backend.app.agents.gemini.genai.Client") as connect:
             generate = connect.return_value.__enter__.return_value.models.generate_content
             generate.side_effect = [SimpleNamespace(text=sights)] + [SimpleNamespace(text=order)] * 3
@@ -279,6 +347,11 @@ class MobileRouteTests(TestCase):
         self.assertEqual(result.status_code, 200)
         state = self.client.get("/api/v1/runs/" + result.headers["X-Clash-Run"]).json()
         self.assertEqual(state["status"], "rejected")
+        codes = {item["code"] for item in state["validation"]["issues"]} if state.get("validation") else {
+            issue["code"] for event in self.client.get("/api/v1/runs/" + result.headers["X-Clash-Run"] + "/events").json()["events"]
+            if event["kind"] == "validation_completed" for issue in event["data"]["issues"]
+        }
+        self.assertTrue({"INCOMPLETE_ATTACK_SEQUENCE", "INVENTORY_MISMATCH"}.issubset(codes))
         self.assertEqual(generate.call_count, 4)
 
 

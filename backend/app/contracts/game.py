@@ -87,7 +87,11 @@ class Point(Contract):
     y: Confidence
 
 
+TownHallLevel = Annotated[int, Field(strict=True, ge=1, le=19)]
+
+
 class BuildingObservation(Contract):
+    town_hall_level: TownHallLevel | None = None
     id: Identifier
     building_id: Identifier | None
     position: Point | None

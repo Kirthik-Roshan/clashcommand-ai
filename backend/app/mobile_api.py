@@ -148,7 +148,8 @@ def capture(session_id: str, options: CaptureRequest, request: Request, tasks: B
 
 
 @router.websocket("/sessions/{session_id}/coach")
-async def coach(session_id: str, socket: WebSocket, run_id: str | None = None, mode: str = "adaptive") -> None:
+async def coach(session_id: str, socket: WebSocket, run_id: str | None = None, mode: str = "adaptive",
+                strategy_index: int = 0) -> None:
     origin = socket.headers.get("origin")
     if origin and urlsplit(origin).netloc != socket.headers.get("host"):
         await socket.close(code=1008)
@@ -177,7 +178,12 @@ async def coach(session_id: str, socket: WebSocket, run_id: str | None = None, m
             run = get_run(run_id)
             result = run.result
             if isinstance(result, BattleResult) and result.advisory:
-                plan = result.plan
+                choices = [result.plan, *result.alternatives]
+                if not 0 <= strategy_index < len(choices):
+                    await socket.send_json({"type": "error", "message": "Select an approved attack strategy before coaching."})
+                    await socket.close(code=1008)
+                    return
+                plan = choices[strategy_index]
                 profile_id = run.input.id
 
     store = socket.app.state.battle_store

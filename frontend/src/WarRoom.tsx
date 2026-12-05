@@ -2,7 +2,7 @@ import { RecoveryMonitor } from './BattleMemory';
 import { ResourceMonitor } from './ResourceMonitor';
 import { useId, useRef, useState } from 'react';
 import { ArrowDownRight, ArrowUpRight, ChevronDown, Crosshair, FileUp, Frame, Headphones, Radio, ScanLine, ShieldCheck, Smartphone, Swords, Unplug, Volume2, VolumeX, WandSparkles } from 'lucide-react';
-import { type PointObservation, type Plan, type Snapshot, getError, title } from './api';
+import { type AttackPhase, type PointObservation, type Plan, type Snapshot, getError, title } from './api';
 import { type Inventory, mirrorUrl, useAndroid, useLiveCoach } from './android';
 import { Badge, Empty, ErrorNote, Panel, ReviewList, RunBadge } from './ui';
 
@@ -16,6 +16,10 @@ const stateLabels: Record<string, string> = {
   BASE_CAPTURED: 'Base captured', ANALYZING: 'Scout agents analyzing', STRATEGY_READY: 'Strategy ready',
   WAITING_FOR_BATTLE: 'Waiting for battle HUD', LOCAL_ONLY: 'Local-only',
   BATTLE_ACTIVE: 'Battle active', BATTLE_COMPLETE: 'Battle complete',
+};
+
+const phaseTitle: Record<AttackPhase, string> = {
+  funnel: 'Build the funnel', entry: 'Open the entry', core: 'Push the main force', cleanup: 'Clean up',
 };
 
 function parseInventory(value: string): Record<string, number> {
@@ -41,7 +45,9 @@ export function WarRoom({
 }) {
   const [troops, setTroops] = useState('');
   const [spells, setSpells] = useState('');
+  const [townHall, setTownHall] = useState('');
   const [selected, setSelected] = useState<number>();
+  const [strategy, setStrategy] = useState<{ run?: string; index: number }>();
   const [device, setDevice] = useState('');
   const [error, setError] = useState('');
   const [muted, setMuted] = useState(false);
@@ -58,7 +64,10 @@ export function WarRoom({
   const liveFrame = online && session.frame !== null;
   const result = snapshot?.run.result?.kind === 'battle' ? snapshot.run.result : undefined;
   const observations = result?.observations ?? snapshot?.panels.find(({ kind }) => kind === 'observations_recorded')?.data.observations ?? [];
-  const approved = result?.plan;
+  const runId = snapshot?.run.run_id;
+  const strategies = result ? [result.plan, ...(result.alternatives ?? [])] : [];
+  const strategyIndex = strategy && strategy.run === runId && strategies[strategy.index] ? strategy.index : 0;
+  const approved = strategies[strategyIndex];
   const phase = live.phase || (live.status === 'active' ? 'BATTLE_ACTIVE' : session?.phase ?? 'DISCONNECTED');
   const scoutPhase = busy ? 'ANALYZING' : approved ? 'STRATEGY_READY' : source ? 'BASE_CAPTURED' : session?.phase ?? 'DISCONNECTED';
   const autoSource = source?.type === 'automatic';
@@ -67,7 +76,9 @@ export function WarRoom({
   const preferredDevice = authorized.find(({ serial }) => serial === device) ?? authorized[0];
   const controlBusy = busy || working;
 
-  const inventory = () => ({ troops: parseInventory(troops), spells: parseInventory(spells) });
+  const capacity = result?.army_capacity;
+  const inventory = () => ({ troops: parseInventory(troops), spells: parseInventory(spells),
+    player_town_hall: townHall ? Number(townHall) : undefined });
 
   async function submit(task: () => Promise<void>) {
     setError(''); setWorking(true); setSelected(undefined);
@@ -103,6 +114,15 @@ export function WarRoom({
         <Badge tone={approved ? 'success' : 'gold'}>{source || online ? stateLabels[scoutPhase] : 'Awaiting capture'}</Badge>
       </header>
       <div className="instrument-body">
+        {strategies.length > 1 && <div className="strategy-picker" role="group" aria-label="Attack strategy">
+          {strategies.map((plan, index) => <button type="button" className="button strategy-choice" key={index}
+            aria-pressed={strategyIndex === index} disabled={live.status !== 'idle'} onClick={() => {
+              setStrategy({ run: runId, index }); setSelected(undefined);
+            }}>
+            <small>{index === 0 ? 'Primary' : 'Alternative ' + index}</small>
+            <strong>{plan.strategy?.name ?? 'Attack plan'}</strong>
+          </button>)}
+        </div>}
         {source ? <ScoutMap source={source} plan={approved} observations={showDefenses ? observations : []}
           selected={selected} select={setSelected} failed={() => setError('This file could not be displayed. Choose another screenshot.')}/>
           : <div className="viewport viewport-empty board-empty">
@@ -163,7 +183,7 @@ export function WarRoom({
         </div>
         {online ? <div className="media-toolbar">
           <button className="button" onClick={() => { live.stop(); setConfirm(false); void mobile.disconnect(); }} disabled={mobile.changing}><Unplug size={16}/> Disconnect</button>
-          {live.status === 'idle' ? <button className="button primary" onClick={() => live.start(result ? snapshot?.run.run_id : undefined)}
+          {live.status === 'idle' ? <button className="button primary" onClick={() => live.start(result ? runId : undefined, strategyIndex)}
             disabled={!liveFrame || !mobile.liveConfigured}><Headphones size={17}/> Start live coaching</button>
             : <button className="button primary" onClick={live.stop}><Headphones size={17}/> Stop coaching</button>}
           <button className="button icon-button" type="button" aria-label={muted ? 'Unmute coaching' : 'Mute coaching'} onClick={() => {
@@ -192,11 +212,37 @@ export function WarRoom({
       <Panel title="Attack Orders" icon={<Swords size={21}/>} actions={snapshot && <RunBadge run={snapshot.run}/>}>
         <details className="orders-inventory"><summary><span>Army and spells</span><small>Optional</small><ChevronDown size={16}/></summary>
           <div className="inventory-fields">
+            <label>Your Town Hall<select value={townHall} onChange={(event) => setTownHall(event.target.value)}>
+              <option value="">Use detected enemy level</option>
+              {Array.from({ length: 19 }, (_, index) => index + 1).map((level) => <option key={level} value={level}>{level}</option>)}
+            </select></label>
             <label>Troops on hand<input value={troops} maxLength={400} onChange={(event) => setTroops(event.target.value)} placeholder="Dragon × 8, Balloon × 6"/></label>
             <label>Spells on hand<input value={spells} maxLength={300} onChange={(event) => setSpells(event.target.value)} placeholder="Rage × 2, Freeze × 3"/></label>
           </div>
-          <p className="small muted">Enter the quantities shown in the game. Without a loadout, orders are conditional.</p>
+          <p className="small muted">Leave troops blank for a suggested army. Set your own Town Hall if it differs from the enemy's.</p>
         </details>
+        {approved && capacity && <div className="strategy-brief">
+          <h3>Army composition</h3>
+          <p className="small">Enemy Town Hall {capacity.enemy_town_hall ? 'estimated at ' + capacity.enemy_town_hall : 'unknown'}.
+            {capacity.max_troop_housing != null && <> Planning for TH {capacity.planning_town_hall} ({capacity.source === 'enemy' ? 'same level assumed' : 'your selection'}).</>}
+          </p>
+          {capacity.max_troop_housing != null && <p className="small"><b>{approved.troop_housing_used != null ?
+            approved.troop_housing_used + ' / ' + capacity.max_troop_housing + ' housing used' :
+            capacity.max_troop_housing + ' max troop housing'}</b> with maxed Army Camps.</p>}
+          {Object.keys(approved.army).length > 0 ? <ul className="readout">{Object.entries(approved.army).map(([name, amount]) =>
+            <li key={name}><b>{name}</b><span>{amount}</span></li>)}</ul>
+            : <p className="small muted">Choose your Town Hall and analyze again for named troops if the level could not be read.</p>}
+          {Object.keys(approved.spells).length > 0 && <p className="small">Spells {Object.entries(approved.spells).map(([name, amount]) => amount + ' ? ' + name).join(', ')}</p>}
+        </div>}
+        {approved?.strategy && observations.length === 0 && <p className="small muted">
+          Planned from the screenshot. No Scout structure markers were verified for this run.
+        </p>}
+        {approved?.strategy && <dl className="strategy-brief">
+          <div><dt>Approach</dt><dd>{approved.strategy.approach}</dd></div>
+          <div><dt>Trade-off</dt><dd>{approved.strategy.tradeoff}</dd></div>
+          <div><dt>If the opening fails</dt><dd>{approved.strategy.fallback}</dd></div>
+        </dl>}
+        {approved && !approved.strategy && <p className="small muted">Analyze again to generate full attack phases and an alternate strategy.</p>}
         {approved ? <OrderList plan={approved} selected={selected} select={setSelected}/>
           : <Empty>{busy ? 'Scout and Tactician are reviewing the captured base.' : 'Analyze a base to get an entry point, deployment order, and spell cues.'}</Empty>}
         {snapshot && <details className="review-details"><summary>Scout, Tactician, Critic & Chief review</summary>
@@ -252,7 +298,9 @@ function OrderList({ plan, selected, select }: { plan: Plan; selected?: number; 
     <li><button type="button" className="order-item" aria-pressed={selected === -1} onClick={() => select(-1)}>
       <span className="order-stamp"><ArrowDownRight size={18}/></span><span><b>Entry point</b><small>Start at the marked edge after verifying the deployment boundary.</small></span>
     </button></li>
-    {(plan.orders ?? []).map((order, index) => <li key={index}><button type="button"
+    {(plan.orders ?? []).map((order, index) => <li key={index}>
+      {order.phase && order.phase !== plan.orders?.[index - 1]?.phase && <h3 className="order-phase">{phaseTitle[order.phase]}</h3>}
+      <button type="button"
       className="order-item" aria-pressed={selected === index} onClick={() => select(index)}>
       <span className={`order-stamp ${order.kind}`}>{index + 1}</span><span>
         <b>{order.unit ? `${order.quantity} × ${order.unit}` : order.kind === 'spell' ? 'Spell placement' : 'Troop deployment'}</b>

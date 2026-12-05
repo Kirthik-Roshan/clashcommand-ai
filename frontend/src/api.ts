@@ -6,18 +6,23 @@ export type Phase = 'queued' | 'running' | 'approved' | 'rejected' | 'needs_inpu
 export type PointObservation = {
   id: string; building_id: string | null; position: Point | null; confidence: number; source: 'fixture' | 'model';
 }
-export type TacticalOrder = { kind: 'deploy' | 'spell'; position: Point; after_seconds: number | null;
+export type AttackPhase = 'funnel' | 'entry' | 'core' | 'cleanup';
+export type TacticalOrder = { kind: 'deploy' | 'spell'; phase?: AttackPhase | null; position: Point; after_seconds: number | null;
   cue: string; unit: string | null; quantity: number | null };
 export type Plan = {
   army: Record<string, number>; spells: Record<string, number>; hero_ids: string[]; entry: Point;
   orders?: TacticalOrder[];
+  troop_housing_used?: number | null;
+  strategy?: { name: string; approach: string; tradeoff: string; fallback: string } | null;
   callouts: { kind: string; text: string; position: Point | null; evidence_ids: string[] }[];
 }
 export type Interval = { start: string; end: string }
 export type Upgrade = Interval & { upgrade_id: string; slot_id: string; cost: Record<string, number> }
 export type Schedule = { scheduled: Upgrade[]; deferred: { upgrade_id: string; reason_code: string }[] }
 export type Policy = { id: string; actor_id: string; hp_threshold: number };
-export type BattleResult = { kind: 'battle'; plan: Plan; observations: PointObservation[]; alternate_entry?: Point | null; contingency?: Policy | null }
+export type ArmyCapacity = { enemy_town_hall: number | null; planning_town_hall: number | null;
+  max_troop_housing: number | null; source: 'player' | 'enemy' | 'unknown' };
+export type BattleResult = { kind: 'battle'; plan: Plan; observations: PointObservation[]; alternate_entry?: Point | null; alternatives?: Plan[]; army_capacity?: ArmyCapacity | null; contingency?: Policy | null }
 export type VillageResult = { kind: 'village'; plan: Schedule }
 export type Run = {
   run_id: string; kind: RunKind; mode: Mode; status: Phase; input: Input & { catalog_version: string };
