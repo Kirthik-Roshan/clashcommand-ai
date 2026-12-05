@@ -11,12 +11,14 @@ from typing import Annotated, Literal
 
 from dotenv import dotenv_values
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import TypeAdapter
 from starlette.concurrency import run_in_threadpool
 
 from .battle_memory import BattleExperience, BattleFeedback, BattleSource, ReplayReview, experience_patterns
+from .browser_security import BrowserSecurity
 from .ai_resources import ResourceManager
 from .agents.battle import run_battle
 from .agents.battle_fixture import BATTLE_FIXTURE_ID, BattleFixture, load_battle_fixture
@@ -103,6 +105,7 @@ def create_app(database_path: Path | None = None) -> FastAPI:
         # The demo records workflow events and timings in its own local store.
         telemetry={"tracing": False, "metrics": False, "logs": False},
     )
+    app.add_middleware(BrowserSecurity, allow_test_host=database_path is not None)
 
     app.include_router(mobile_router)
     app.state.get_run = store.get_run
@@ -179,6 +182,11 @@ def create_app(database_path: Path | None = None) -> FastAPI:
             status_code=404,
             content={"detail": {"code": "NOT_FOUND", "message": f"No record for ID {exc.args[0]}"}},
         )
+
+    @app.exception_handler(RequestValidationError)
+    def invalid_request(_: Request, exc: RequestValidationError) -> JSONResponse:
+        errors = [{"loc": issue["loc"], "msg": issue["msg"], "type": issue["type"]} for issue in exc.errors()]
+        return JSONResponse(status_code=422, content={"detail": errors})
 
     @app.exception_handler(StaleSnapshot)
     def stale_snapshot(_: Request, exc: StaleSnapshot) -> JSONResponse:

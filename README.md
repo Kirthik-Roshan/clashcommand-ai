@@ -76,6 +76,8 @@ In a deterministic 600-frame test, Adaptive sampling sent **11 frames versus 30*
 
 The app binds to localhost by default. SQLite stores structured observations and results. Raw screenshots, captured video, live audio, and Gemini credentials stay out of SQLite and Git. Selecting **Analyze screenshot** or starting Gemini Live sends the chosen image or sampled battle frames to Google.
 
+The local server accepts loopback hosts and same-origin browser API and WebSocket requests. The app page loads its own scripts and fonts, and API responses use `Cache-Control: no-store`. Keep the server on loopback. A shared deployment needs separate authentication and access controls.
+
 Live HUD recognition currently supports battle-phase tracking. Troop direction, traps, spell availability, and battle outcomes remain unknown unless supported by explicit observations. Gemini captions are conversational advice. The Recovery Monitor labels separately validated recommendations.
 
 ## Set up on Windows
@@ -133,7 +135,7 @@ npm.cmd test
 Pop-Location
 ```
 
-Set `$env:CLASH_E2E_CHANNEL = 'msedge'` before running the browser tests to use an installed Microsoft Edge. The suite isolates its SQLite data and mocks hardware and cloud boundaries.
+Set `$env:CLASH_E2E_CHANNEL = 'msedge'` before running the browser tests to use an installed Microsoft Edge. The suite isolates its SQLite data, mocks hardware and cloud boundaries, and scans all six workspaces against automated WCAG 2.2 AA rules. GitHub Actions also checks Python and npm dependencies for published advisories.
 
 </details>
 

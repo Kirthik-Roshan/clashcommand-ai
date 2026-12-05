@@ -52,6 +52,7 @@ function App() {
   const lock = useRef(false);
   const watch = useRef<AbortController | undefined>(undefined);
   const focus = useRef<HTMLHeadingElement>(null);
+  const workspace = useRef<HTMLElement>(null);
   const historyWatch = useRef<AbortController | undefined>(undefined);
   const simulator = useSimulation();
   const mobile = useAndroid();
@@ -203,7 +204,7 @@ function App() {
   const androidOnline = mobile.session?.phase !== 'DISCONNECTED' && mobile.session?.frame != null;
 
   return <>
-    <a className="skip-link" href="#workspace" onClick={(event) => { event.preventDefault(); focus.current?.focus(); }}>Skip to workspace</a>
+    <a className="skip-link" href="#workspace" onClick={(event) => { event.preventDefault(); workspace.current?.focus(); }}>Skip to workspace</a>
     <header className="top-rail">
       <div className="top-rail-inner">
         <a href="#/attack" className="brand"><span className="brand-mark" aria-hidden="true"><Shield size={27}/><Swords size={16}/></span><span>Clash<span>Command</span></span></a>
@@ -221,7 +222,7 @@ function App() {
         </div>
       </div>
     </div>
-    <main id="workspace" className="grid gap-4">
+    <main id="workspace" ref={workspace} tabIndex={-1} className="grid gap-4">
       {watchError && page === (watchError.kind === 'battle' ? 'attack' : 'village') && <ErrorNote message={watchError.message}/>}
       {page === 'attack' && <WarRoom source={source} snapshot={battle} mobile={mobile} configured={provider} busy={Boolean(busyKind)}
         onImage={showImage} onAnalyze={analyze} onCaptured={captured} scoutImageError={scoutImageError}

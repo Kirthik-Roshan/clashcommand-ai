@@ -1,4 +1,4 @@
-import { type ReactNode } from 'react';
+import { useId, type ReactNode } from 'react';
 import { Activity, ArrowRight, CircleAlert, Clock, Database, RotateCcw, ScanLine, ShieldCheck, Swords } from 'lucide-react';
 import { type Event, type Run, type Snapshot, ms, time, title } from './api';
 
@@ -9,8 +9,9 @@ export function Badge({ children, tone = 'neutral' }: { children: ReactNode; ton
 export function Panel({ title, caption, actions, icon, children, className = '' }: {
   title: string; caption?: string; actions?: ReactNode; icon?: ReactNode; children: ReactNode; className?: string;
 }) {
-  return <section className={`panel ${className}`}>
-    <header className="panel-header"><div><h2>{icon}{title}</h2>{caption && <p>{caption}</p>}</div>{actions}</header>
+  const heading = useId();
+  return <section className={`panel ${className}`} aria-labelledby={heading}>
+    <header className="panel-header"><div><h2 id={heading}>{icon}{title}</h2>{caption && <p>{caption}</p>}</div>{actions}</header>
     {children}
   </section>;
 }
